@@ -14,6 +14,61 @@ algorithm, in Go, from the protocol up.**
 [![Go](https://img.shields.io/badge/Go-00ADD8?style=flat-square&logo=go&logoColor=fff)](https://go.dev)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
+## At a glance
+
+**What it is.** A key-value store (`get`, `put`, `delete`) replicated across 3 or
+5 nodes with the Raft consensus algorithm, written in Go with no third-party
+dependencies. It is linearizable on single keys. With a majority of nodes
+reachable it serves reads and writes. With only a minority reachable it refuses
+writes instead of diverging.
+
+**Run it.** You need Go 1.24 or newer.
+
+```sh
+go build ./cmd/quorum     # build the binary
+go test ./... -race       # run the tests
+```
+
+To start a three-node cluster, see [Run a cluster](#run-a-cluster) below.
+
+**What is tested.**
+
+- A linearizability checker (`internal/checker`) judges the recorded history of
+  concurrent clients against a live 3-node cluster while the network is
+  partitioned: 25 fault-injected schedules, 3,000 operations, 0 violations found.
+- The Raft core has no I/O, no clock and no goroutines, and a seeded simulator
+  injects drops, duplicates, delays and partitions, so a failing run can be
+  replayed from its seed.
+- The durable log is truncated at every byte offset, and recovery must always
+  give a clean prefix.
+- There are also a randomized soak test with crash-restarts and a test that
+  changes cluster membership during a partition.
+- CI runs `gofmt`, `go vet`, the tests with the race detector, and a build on
+  every push and pull request.
+
+**The hard part.** Making "linearizable" something a test can fail. Building the
+checker turned up three bugs: one in the checker and two in the store. The worst
+was that a node cut off from the majority kept answering reads from stale data.
+Reads now commit a barrier entry through the log first, so an isolated node's
+read never completes. The other was a table of waiting callers keyed only by log
+index, which let a discarded write report success after Raft reused the index.
+Both are written up in [docs/BUGS.md](docs/BUGS.md).
+
+**Limits.**
+
+- Single-key operations only. No multi-key transactions and no sharding: one Raft
+  group, one keyspace.
+- Reads are correct but not fast. Every `get` costs a replication round trip,
+  because there is no lease read or follower read. Proposals are batched but
+  replication is not pipelined.
+- The peer protocol is `net/rpc` over plain TCP with no TLS and no
+  authentication. Run it only on a network you control.
+- Log compaction exists but is off by default.
+- The evidence for linearizability is many checked random histories, not a
+  proof. It means no violation has been found, not that none exists.
+- It is a from-scratch implementation of the algorithm, not a competitor to etcd,
+  and no release has been cut.
+
 Where [strata](https://github.com/martin-k-m/strata) is a storage engine correct
 on one machine, `quorum` is the layer that makes a *cluster* agree: a value that
 was acknowledged survives the loss of a minority of nodes, and every surviving
