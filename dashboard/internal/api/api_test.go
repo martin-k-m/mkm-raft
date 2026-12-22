@@ -148,7 +148,8 @@ func TestStopAndStartAreForwardedAndRecorded(t *testing.T) {
 	if got := strings.Join(r.nodes[2].called(), ","); got != "POST /stop,POST /start" {
 		t.Fatalf("node 3 saw %q", got)
 	}
-	if k := strings.Join(r.kinds(t), " "); k != "stop_requested start_requested" {
+	// The API polls straight after acting, so the effect is recorded at once.
+	if k := strings.Join(r.kinds(t), " "); k != "stop_requested node_down start_requested node_up" {
 		t.Fatalf("events = %q", k)
 	}
 }
@@ -257,7 +258,8 @@ func TestEventsEndpoint(t *testing.T) {
 	r.do(t, "POST", "/api/nodes/1/stop", jsonType, "")
 	status, body := r.do(t, "GET", "/api/events?limit=10", "", "")
 	var got []cluster.Event
-	if err := json.Unmarshal([]byte(body), &got); err != nil || status != 200 || len(got) != 1 || got[0].Node != 1 {
+	if err := json.Unmarshal([]byte(body), &got); err != nil || status != 200 || len(got) != 2 ||
+		got[0].Kind != "node_down" || got[1].Kind != "stop_requested" {
 		t.Fatalf("%d %s", status, body)
 	}
 }

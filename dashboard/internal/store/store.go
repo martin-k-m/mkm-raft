@@ -3,6 +3,9 @@ package store
 
 import (
 	"context"
+	"slices"
+	"sync"
+	"time"
 
 	"github.com/martin-k-m/quorum/dashboard/internal/cluster"
 )
@@ -14,7 +17,25 @@ type Store interface {
 }
 
 // Memory is a Store that forgets on exit. Tests use it.
-type Memory struct{}
+type Memory struct {
+	mu     sync.Mutex
+	events []cluster.Event
+}
 
-func (m *Memory) Append(ctx context.Context, e cluster.Event) (cluster.Event, error) { return e, nil }
-func (m *Memory) Recent(ctx context.Context, limit int) ([]cluster.Event, error)    { return nil, nil }
+// Append gives the event an id and a time and keeps it.
+func (m *Memory) Append(_ context.Context, e cluster.Event) (cluster.Event, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e.ID, e.At = int64(len(m.events)+1), time.Now()
+	m.events = append(m.events, e)
+	return e, nil
+}
+
+// Recent returns up to limit events, newest first.
+func (m *Memory) Recent(_ context.Context, limit int) ([]cluster.Event, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := slices.Clone(m.events[max(0, len(m.events)-limit):])
+	slices.Reverse(out)
+	return out, nil
+}
