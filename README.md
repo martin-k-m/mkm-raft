@@ -50,8 +50,11 @@ Run the tests with `go test ./... -race`. More commands are in
 **What is tested.**
 
 - A linearizability checker (`internal/checker`) judges the recorded history of
-  concurrent clients against a live 3-node cluster while the network is
-  partitioned: 25 fault-injected schedules, 3,000 operations, 0 violations found.
+  concurrent clients against live 3-node and 5-node clusters. It is checked with
+  200 randomized fault runs (partitions, message loss, restarts): about 48,000
+  operations, 0 violations. A shorter test cuts node 1 off from the other two:
+  25 schedules, 3,000 operations, 0 violations. Node 1 was a follower in the runs
+  inspected, so that shorter test does not cover leader failure.
 - The Raft core has no I/O, no clock and no goroutines, and a seeded simulator
   injects drops, duplicates, delays and partitions, so a failing run can be
   replayed from its seed.
@@ -137,9 +140,8 @@ done — a runnable cluster with its correctness checked, not just asserted:
   have come from a single sequential key-value store, via a Wing–Gong-style
   backtracking search over each key's independent sub-history (the design's
   guarantee is single-key linearizability — no multi-key transactions, see
-  §7). Run against a live 3-node cluster under concurrent clients and a
-  network partition mid-run, deliberately held open longer than a full
-  election cycle:
+  §7). Run against a live 3-node cluster under concurrent clients, with node 1
+  cut off from the other two mid-run:
 
   > 25 fault-injected schedules checked, 3,000 total operations, 0
   > linearizability violations found.
