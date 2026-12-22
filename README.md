@@ -66,8 +66,9 @@ Both are written up in [docs/BUGS.md](docs/BUGS.md).
 - Log compaction exists but is off by default.
 - The evidence for linearizability is many checked random histories, not a
   proof. It means no violation has been found, not that none exists.
-- It is a from-scratch implementation of the algorithm, not a competitor to etcd,
-  and no release has been cut.
+- It is a from-scratch implementation of the algorithm, not a competitor to etcd.
+  The latest release is [v0.1.0](https://github.com/martin-k-m/quorum/releases/tag/v0.1.0).
+  Since then `main` has only test cleanup, CI and README changes.
 
 Where [strata](https://github.com/martin-k-m/strata) is a storage engine correct
 on one machine, `quorum` is the layer that makes a *cluster* agree: a value that
