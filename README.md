@@ -62,6 +62,10 @@ Run the tests with `go test ./... -race`. More commands are in
 - CI runs `gofmt`, `go vet`, the tests with the race detector, and a build on
   every push and pull request.
 
+The checker in `internal/checker` was extracted into
+[lincheck](https://github.com/martin-k-m/lincheck), which runs the same kind of
+search against etcd, Consul and Redis.
+
 **The hard part.** Making "linearizable" something a test can fail. Building the
 checker turned up three bugs: one in the checker and two in the store. The worst
 was that a node cut off from the majority kept answering reads from stale data.
