@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -22,7 +23,11 @@ import (
 	"github.com/martin-k-m/quorum/dashboard/internal/store"
 )
 
-const maxBody = 4 << 10
+const (
+	maxBody = 4 << 10
+	// JSON escaping can make a value several times longer on the way back.
+	maxReply = 64 << 10
+)
 
 // Server polls the node agents and serves what it sees.
 type Server struct {
@@ -85,6 +90,9 @@ func (s *Server) Poll(ctx context.Context) {
 		wg.Go(func() { states[i] = s.status(ctx, id) })
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return // cut short: what looks down may only be unasked
+	}
 
 	s.mu.Lock()
 	s.last = states
@@ -118,7 +126,11 @@ func (s *Server) status(ctx context.Context, id uint64) cluster.NodeState {
 // record stores an event and streams it. A database that is down loses the
 // history, not the live view.
 func (s *Server) record(ctx context.Context, e cluster.Event) {
-	saved, err := s.events.Append(context.WithoutCancel(ctx), e)
+	// It happened, so store it even if the caller has gone, but do not let a
+	// hung database stop the polling.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	saved, err := s.events.Append(ctx, e)
 	if err != nil {
 		log.Printf("store event %q: %v", e.Message, err)
 		return
@@ -257,7 +269,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	if status == http.StatusOK {
 		s.record(r.Context(), cluster.Event{Kind: action + "_requested", Node: id,
 			Message: fmt.Sprintf("you asked node %d to %s", id, action)})
-		s.Poll(r.Context())
+		s.Poll(context.WithoutCancel(r.Context()))
 	}
 	forward(w, status, body)
 }
@@ -324,7 +336,7 @@ func (s *Server) askLeader(w http.ResponseWriter, ctx context.Context, method, k
 }
 
 func (s *Server) call(ctx context.Context, method, target string, body []byte) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, target, strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}
@@ -333,7 +345,7 @@ func (s *Server) call(ctx context.Context, method, target string, body []byte) (
 		return 0, nil, err
 	}
 	defer res.Body.Close()
-	out, err := io.ReadAll(io.LimitReader(res.Body, 2*maxBody))
+	out, err := io.ReadAll(io.LimitReader(res.Body, maxReply))
 	return res.StatusCode, out, err
 }
 

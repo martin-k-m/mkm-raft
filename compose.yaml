@@ -1,0 +1,62 @@
+# `docker compose up --build`, then open http://localhost:8080
+# Three quorum nodes, the dashboard and Postgres. For looking and learning, not
+# for production: the node interfaces and the dashboard have no login.
+name: quorum-dashboard
+
+x-image: &image
+  image: quorum-dashboard:local
+  build:
+    context: .
+    dockerfile: dashboard/Dockerfile
+
+x-node: &node
+  <<: *image
+  stop_grace_period: 5s
+
+x-peers: &peers 1=node1:9001,2=node2:9001,3=node3:9001
+
+services:
+  node1:
+    <<: *node
+    command: [dashnode, -id, "1", -peers, *peers]
+    volumes: [node1:/data]
+  node2:
+    <<: *node
+    command: [dashnode, -id, "2", -peers, *peers]
+    volumes: [node2:/data]
+  node3:
+    <<: *node
+    command: [dashnode, -id, "3", -peers, *peers]
+    volumes: [node3:/data]
+
+  dashboard:
+    <<: *image
+    command: [dashboard]
+    environment:
+      NODES: 1=http://node1:8001,2=http://node2:8001,3=http://node3:8001
+      # A local-only password: Postgres publishes no port.
+      DATABASE_URL: postgres://quorum:quorum@postgres:5432/quorum
+      WEB_DIR: /srv/web
+    # Only this machine can reach it. Do not widen this: there is no login.
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: quorum
+      POSTGRES_PASSWORD: quorum
+      POSTGRES_DB: quorum
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD, pg_isready, -U, quorum]
+      interval: 1s
+      retries: 30
+
+volumes:
+  node1:
+  node2:
+  node3:
+  postgres:

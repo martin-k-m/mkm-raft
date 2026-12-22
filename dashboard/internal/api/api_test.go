@@ -299,3 +299,30 @@ func TestStreamSendsTheClusterThenWhatHappens(t *testing.T) {
 		t.Fatalf("history message = %s", e)
 	}
 }
+
+// A poll that is cut short (the browser left, or we are shutting down) has not
+// seen anything, so it must not report every node as down.
+func TestACancelledPollRecordsNothing(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.api.Poll(ctx)
+	if k := r.kinds(t); len(k) != 0 {
+		t.Fatalf("events = %v", k)
+	}
+	if _, body := r.do(t, "GET", "/api/cluster", "", ""); strings.Contains(body, `"reachable":false`) {
+		t.Fatalf("cluster = %s", body)
+	}
+}
+
+func TestAValueThatGrowsWhenEscapedSurvivesARead(t *testing.T) {
+	r := newRig(t)
+	long := strings.Repeat("\\u003c", 4000)
+	r.nodes[1].kv = func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"found":true,"value":"`+long+`"}`)
+	}
+	_, body := r.do(t, "GET", "/api/kv/k", "", "")
+	if !json.Valid([]byte(body)) {
+		t.Fatalf("reply was cut off at %d bytes", len(body))
+	}
+}

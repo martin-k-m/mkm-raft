@@ -100,6 +100,14 @@ serves reads and writes; with only a minority, it refuses writes rather than
 diverge. A database of record should lose availability, not correctness, when
 the network breaks.
 
+## Dashboard
+
+`docker compose up --build`, then open <http://localhost:8080>: a three-node
+cluster you can watch elect leaders, stop and start, and write to. It is a
+React and TypeScript page on a small Go API, with the history in Postgres, built
+with Claude Code under Martin Muskov's direction. See
+[dashboard/README.md](dashboard/README.md).
+
 ## Status
 
 All seven milestones of the plan in [docs/DESIGN.md](docs/DESIGN.md) §8 are
