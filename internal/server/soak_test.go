@@ -403,7 +403,7 @@ func TestLinearizabilitySoak(t *testing.T) {
 	if !*soak {
 		t.Skip("skipping: pass -quorum.soak to run the randomized soak")
 	}
-	totalOps, violations := 0, 0
+	tally := soakTally{requested: *soakSeeds}
 	for i := 0; i < *soakSeeds; i++ {
 		seed := *soakSeedBase + int64(i)
 		nodes := 3
@@ -420,18 +420,23 @@ func TestLinearizabilitySoak(t *testing.T) {
 			// harness needs more keys or fewer ops per client, not that the
 			// checker needs a wider mask — see the keys comment above.
 			checkOpsPerKey(t, ops)
-			totalOps += len(ops)
+			tally.ops += len(ops)
 			for _, res := range checker.Check(ops) {
 				if !res.Linearizable {
-					violations++
+					tally.violations++
 					t.Errorf("seed %d (%d nodes): key %q is NOT linearizable over %d ops", seed, nodes, res.Key, res.OpCount)
 					for _, op := range history(ops, res.Key) {
 						t.Logf("  %s  [%v, %v]", op, op.Call.Format(time.RFC3339Nano), op.Return.Format(time.RFC3339Nano))
 					}
 				}
 			}
+			// Reached only if the schedule ran and was judged. A t.Fatal above
+			// ends this subtest without counting it.
+			tally.completed++
 		})
 	}
-	t.Logf("soak: %d randomized schedules (seeds %d-%d, alternating 3 and 5 nodes), %d total operations, %d linearizability violations found",
-		*soakSeeds, *soakSeedBase, *soakSeedBase+int64(*soakSeeds)-1, totalOps, violations)
+	t.Log(tally.summary(*soakSeedBase, *soakSeedBase+int64(*soakSeeds)-1))
+	if n := tally.incomplete(); n > 0 {
+		t.Errorf("only %d of %d schedules completed; the other %d were not checked", tally.completed, tally.requested, n)
+	}
 }
