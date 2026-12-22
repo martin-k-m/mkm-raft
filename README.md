@@ -25,11 +25,27 @@ writes instead of diverging.
 **Run it.** You need Go 1.24 or newer.
 
 ```sh
-go build ./cmd/quorum     # build the binary
-go test ./... -race       # run the tests
+go build ./cmd/quorum
+PEERS=1=localhost:9001,2=localhost:9002,3=localhost:9003
+./quorum serve -id 1 -peers $PEERS -data ./data1 &
+./quorum serve -id 2 -peers $PEERS -data ./data2 &
+./quorum serve -id 3 -peers $PEERS -data ./data3 &
 ```
 
-To start a three-node cluster, see [Run a cluster](#run-a-cluster) below.
+Only the leader accepts writes. A follower names the leader, and you retry
+there. The leader can be a different node on your run:
+
+```
+$ ./quorum put -addr localhost:9001 -key hello -value world
+quorum: not the leader; current leader is node 3
+$ ./quorum put -addr localhost:9003 -key hello -value world
+ok
+$ ./quorum get -addr localhost:9003 -key hello
+world
+```
+
+Run the tests with `go test ./... -race`. More commands are in
+[Run a cluster](#run-a-cluster) below.
 
 **What is tested.**
 
