@@ -44,3 +44,47 @@ jobs:
       # this checks the output rather than the status.
       - name: CLI smoke test
         run: "./quorum --help 2>&1 | grep -q '^usage: quorum'"
+
+  # The dashboard is its own Go module and an npm package, so the job above does
+  # not see it.
+  dashboard:
+    name: dashboard · go · web · images
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: quorum
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 1s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: dashboard/go.mod
+          cache-dependency-path: dashboard/go.sum
+
+      - name: Go vet and tests, Postgres included
+        working-directory: dashboard
+        env:
+          TEST_DATABASE_URL: postgres://postgres:quorum@localhost:5432/postgres
+        run: |
+          go vet ./...
+          go test ./... -race -v -timeout 5m
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/web/package-lock.json
+
+      - name: Web tests, type check and build
+        working-directory: dashboard/web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Images build
+        run: docker compose build

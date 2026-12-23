@@ -10,6 +10,13 @@ milestones are done, and they ship together as 0.1.0.
 
 ## [Unreleased]
 
+### Added
+
+- A cluster dashboard in [dashboard/](dashboard/README.md): a React and
+  TypeScript page, a REST API with Server-Sent Events, the history in Postgres,
+  and `docker compose up` for the whole thing. It is a separate Go module and no
+  Raft code changed.
+
 ## [0.1.0] - 2026-09-16
 
 ### Added

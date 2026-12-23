@@ -1,0 +1,6 @@
+**
+!go.mod
+!internal
+!dashboard
+dashboard/web/node_modules
+dashboard/web/dist
