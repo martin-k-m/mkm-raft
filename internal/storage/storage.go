@@ -136,6 +136,13 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 	if _, err := s.f.Seek(pos, 0); err != nil {
 		return 0, 0, nil, fmt.Errorf("storage: seek past recovered log: %w", err)
 	}
+	// What was just read may have been written and never fsynced: a process
+	// that dies leaves its writes with the operating system, so they read back
+	// but a power cut can still take them. The caller will ack entries and
+	// stand by votes on the strength of this return, so make it durable first.
+	if err := s.f.Sync(); err != nil {
+		return 0, 0, nil, fmt.Errorf("storage: fsync recovered log: %w", err)
+	}
 	return term, vote, entries, nil
 }
 
