@@ -1,0 +1,797 @@
+package server
+
+// A deterministic crash simulator for the whole node: the real Server code, its
+// real storage code and the real Raft core, run on a simulated clock, network
+// and disk, all driven by one seed in one goroutine. A failing seed fails the
+// same way every time.
+//
+// See EXPLAIN.md for how it works and what each check means.
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"hash/fnv"
+	"math/rand"
+	"runtime"
+	"runtime/debug"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/martin-k-m/quorum/internal/checker"
+	"github.com/martin-k-m/quorum/internal/fsm"
+	"github.com/martin-k-m/quorum/internal/raft"
+)
+
+var (
+	simSeeds    = flag.Int("quorum.sim.seeds", 300, "schedules the crash simulator runs")
+	simSeedBase = flag.Int64("quorum.sim.seedbase", 1, "first seed of the crash simulator")
+)
+
+func sortStrings(s []string) { sort.Strings(s) }
+
+const (
+	simElectionTick  = 10
+	simHeartbeatTick = 2
+	simFaultTicks    = 700 // ticks with faults on
+	simHealTicks     = 1500
+	simClients       = 3
+	simOps           = 48 // client operations recorded per schedule, at most
+	simKeys          = 4
+)
+
+type simNode struct {
+	id      uint64
+	disk    *simDisk
+	srv     *Server // nil while the node is down
+	pending map[uint64]pendingEntry
+	boots   int
+	upAt    int // tick to restart at, while down
+	checked uint64
+}
+
+type simFlight struct {
+	at int
+	m  raft.Message
+}
+
+type simCall struct {
+	node     uint64
+	boot     int
+	op       checker.Op
+	prop     chan proposeResult
+	read     chan getResult
+	deadline int
+	gaveUp   bool
+	done     bool
+}
+
+type appliedEntry struct {
+	term  uint64
+	kind  raft.EntryType
+	data  []byte
+	state []byte // the state machine's contents after applying it
+}
+
+type simStats struct {
+	seeds, ops, inDoubt        int
+	compactions, installs      int
+	crashes, crashesInRecovery int
+	crashesInInstall           int
+	membershipChanges          int
+	cutDuring                  map[string]int
+}
+
+func (a *simStats) add(b simStats) {
+	a.seeds += b.seeds
+	a.ops += b.ops
+	a.inDoubt += b.inDoubt
+	a.compactions += b.compactions
+	a.installs += b.installs
+	a.crashes += b.crashes
+	a.crashesInRecovery += b.crashesInRecovery
+	a.crashesInInstall += b.crashesInInstall
+	a.membershipChanges += b.membershipChanges
+	if a.cutDuring == nil {
+		a.cutDuring = map[string]int{}
+	}
+	for k, v := range b.cutDuring {
+		a.cutDuring[k] += v
+	}
+}
+
+// faultMix is how hostile one schedule is. Every seed draws its own, because a
+// single fixed mix explores one kind of bad day very often and the others
+// hardly ever: the rare bugs need a lot of one fault and little of the rest.
+type faultMix struct {
+	drop, duplicate, late float64 // chance a message is lost, sent twice, or held back
+	lateness              int     // how long, in ticks, a held message may wait
+	noise                 float64 // chance per tick of a background write
+	partition, heal       float64 // chance per tick
+	patience              int     // ticks a client waits before it gives up
+}
+
+func drawMix(rng *rand.Rand) faultMix {
+	return faultMix{
+		drop:      0.15 * rng.Float64(),
+		duplicate: 0.25 * rng.Float64(),
+		late:      0.25 * rng.Float64(),
+		lateness:  10 + rng.Intn(100),
+		noise:     0.05 + 0.85*rng.Float64(),
+		partition: 0.004 + 0.026*rng.Float64(),
+		heal:      0.01 + 0.05*rng.Float64(),
+		patience:  15 + rng.Intn(70),
+	}
+}
+
+type sim struct {
+	seed      int64
+	rng       *rand.Rand
+	mix       faultMix
+	threshold uint64
+	ids       []uint64 // every machine
+	voters    []uint64 // the bootstrap configuration
+	nodes     map[uint64]*simNode
+	net       []simFlight
+	due       []simFlight    // this tick's deliveries, kept to reuse its memory
+	side      map[uint64]int // partition group; all zero when healed
+	tick      int
+	clock     int64 // orders client calls and returns
+	healing   bool
+
+	calls   []*simCall
+	history []checker.Op
+
+	canon      []appliedEntry // canon[i] is the entry at log index i+1
+	ref        *fsm.FSM
+	leaderOf   map[uint64]uint64    // term -> the node that led it
+	votedFor   map[[2]uint64]uint64 // {voter, term} -> candidate it told yes
+	termShown  map[uint64]uint64    // highest term each node has put on the wire
+	maxIndex   uint64
+	trace      uint64
+	violations []string
+	stats      simStats
+}
+
+func (w *sim) fail(format string, args ...any) {
+	if len(w.violations) < 5 {
+		w.violations = append(w.violations, fmt.Sprintf("tick %d: ", w.tick)+fmt.Sprintf(format, args...))
+	}
+}
+
+func (w *sim) now() time.Time { w.clock++; return time.Unix(0, w.clock) }
+
+func (w *sim) note(format string, args ...any) {
+	h := fnv.New64a()
+	fmt.Fprintf(h, "%d %d ", w.trace, w.tick)
+	fmt.Fprintf(h, format, args...)
+	w.trace = h.Sum64()
+}
+
+func newSim(seed int64) *sim {
+	rng := rand.New(rand.NewSource(seed))
+	w := &sim{
+		seed: seed, rng: rng,
+		nodes: map[uint64]*simNode{}, side: map[uint64]int{}, ref: fsm.New(),
+		leaderOf: map[uint64]uint64{}, votedFor: map[[2]uint64]uint64{}, termShown: map[uint64]uint64{},
+		stats: simStats{seeds: 1, cutDuring: map[string]int{}},
+	}
+	w.mix = drawMix(rng)
+	w.threshold = uint64(2 + rng.Intn(9))
+	switch seed % 3 {
+	case 0:
+		w.ids, w.voters = []uint64{1, 2, 3}, []uint64{1, 2, 3}
+	case 1:
+		w.ids, w.voters = []uint64{1, 2, 3, 4, 5}, []uint64{1, 2, 3, 4, 5}
+	default: // five machines, three voting, and the voter set changes
+		w.ids, w.voters = []uint64{1, 2, 3, 4, 5}, []uint64{1, 2, 3}
+	}
+	for _, id := range w.ids {
+		w.nodes[id] = &simNode{id: id, disk: newSimDisk(rng)}
+		w.start(w.nodes[id])
+	}
+	return w
+}
+
+func (w *sim) reconfigures() bool { return len(w.voters) < len(w.ids) }
+
+// start boots a node from whatever its disk holds.
+func (w *sim) start(n *simNode) {
+	defer w.recoverCut(n, false, true)
+	addrs := map[uint64]string{}
+	for _, id := range w.ids {
+		addrs[id] = "sim"
+	}
+	srv, err := New(Config{
+		ID: n.id, Peers: w.voters, Addrs: addrs, DataDir: "/data",
+		ElectionTick: simElectionTick, HeartbeatTick: simHeartbeatTick,
+		SnapshotThreshold: w.threshold, fs: n.disk,
+	})
+	if err != nil {
+		w.fail("node %d could not restart from its own disk: %v", n.id, err)
+		n.upAt = 1 << 30
+		return
+	}
+	srv.send = w.send
+	srv.onApply = func(e raft.Entry) { w.applied(n, e) }
+	n.srv, n.pending, n.checked = srv, map[uint64]pendingEntry{}, 0
+	n.boots++
+	if term := srv.node.Term(); term < w.termShown[n.id] {
+		w.fail("node %d restarted at term %d after telling others it was at term %d", n.id, term, w.termShown[n.id])
+	}
+	w.check(n)
+}
+
+// recoverCut turns a panic out of a node into a crash of that node.
+func (w *sim) recoverCut(n *simNode, installing, recovering bool) {
+	r := recover()
+	if r == nil {
+		return
+	}
+	if _, ok := r.(powerCut); !ok {
+		w.fail("node %d panicked: %v", n.id, r)
+	}
+	w.note("cut %d %s", n.id, n.disk.cutDuring)
+	w.stats.cutDuring[n.disk.cutDuring]++
+	if installing {
+		w.stats.crashesInInstall++
+	}
+	if recovering {
+		w.stats.crashesInRecovery++
+	}
+	w.crash(n)
+}
+
+func (w *sim) crash(n *simNode) {
+	w.stats.crashes++
+	n.srv, n.pending = nil, nil
+	n.disk.reboot()
+	n.upAt = w.tick + 1 + w.rng.Intn(60)
+}
+
+// run delivers one event to a node, then finishes it the way the event loop
+// does: apply, compact, answer.
+func (w *sim) run(n *simNode, installing bool, event func(*Server)) {
+	if n.srv == nil {
+		return
+	}
+	defer w.recoverCut(n, installing, false)
+	before := n.srv.node.SnapshotIndex()
+	event(n.srv)
+	installed := n.srv.node.SnapshotIndex()
+	if installing && installed > before {
+		w.stats.installs++
+	}
+	n.srv.settle(n.pending)
+	if n.srv.node.SnapshotIndex() > installed {
+		w.stats.compactions++
+	}
+	w.check(n)
+}
+
+// --- the network -------------------------------------------------------------
+
+func (w *sim) send(m raft.Message) {
+	// What a message promises has to survive the sender losing power.
+	w.termShown[m.From] = max(w.termShown[m.From], m.Term)
+	if m.Type == raft.MsgVoteResp && !m.Reject {
+		k := [2]uint64{m.From, m.Term}
+		if prev, ok := w.votedFor[k]; ok && prev != m.To {
+			w.fail("node %d voted for both %d and %d in term %d", m.From, prev, m.To, m.Term)
+		}
+		w.votedFor[k] = m.To
+	}
+	if w.side[m.From] != w.side[m.To] {
+		return
+	}
+	copies, delay := 1, 1
+	if !w.healing {
+		if w.rng.Float64() < w.mix.drop {
+			return
+		}
+		if w.rng.Float64() < w.mix.duplicate {
+			copies = 2
+		}
+	}
+	for i := 0; i < copies; i++ {
+		if !w.healing {
+			delay = 1 + w.rng.Intn(3)
+			if w.rng.Float64() < w.mix.late {
+				delay = 1 + w.rng.Intn(w.mix.lateness) // long enough to arrive stale
+			}
+		}
+		w.net = append(w.net, simFlight{at: w.tick + delay, m: m})
+	}
+}
+
+// --- invariants --------------------------------------------------------------
+
+// applied checks state machine safety: the entry a node applies at an index is
+// the entry every other node, in any term, applied there.
+func (w *sim) applied(n *simNode, e raft.Entry) {
+	i := int(e.Index)
+	switch {
+	case i == len(w.canon)+1:
+		if e.Type == raft.EntryNormal {
+			if err := w.ref.Apply(e.Data); err != nil {
+				w.fail("unreadable command at index %d: %v", i, err)
+			}
+		}
+		w.canon = append(w.canon, appliedEntry{term: e.Term, kind: e.Type, data: e.Data, state: w.ref.Snapshot()})
+	case i <= len(w.canon):
+		c := w.canon[i-1]
+		if c.term != e.Term || c.kind != e.Type || !bytes.Equal(c.data, e.Data) {
+			w.fail("state machine safety: node %d applied a term %d entry at index %d where a term %d entry was applied before",
+				n.id, e.Term, i, c.term)
+		}
+	default:
+		w.fail("node %d applied index %d before anyone applied %d", n.id, i, len(w.canon)+1)
+	}
+}
+
+func (w *sim) check(n *simNode) {
+	s := n.srv
+	node := s.node
+	w.maxIndex = max(w.maxIndex, node.LastIndex())
+
+	if node.Role() == raft.Leader {
+		if prev, ok := w.leaderOf[node.Term()]; ok && prev != n.id {
+			w.fail("election safety: nodes %d and %d both led term %d", prev, n.id, node.Term())
+		}
+		w.leaderOf[node.Term()] = n.id
+	}
+
+	log := node.Entries() // log[0] stands for the last entry the snapshot covers
+	for i := 1; i < len(log); i++ {
+		if log[i].Index != log[i-1].Index+1 || log[i].Term < log[i-1].Term {
+			w.fail("node %d holds a broken log: index %d term %d follows index %d term %d",
+				n.id, log[i].Index, log[i].Term, log[i-1].Index, log[i-1].Term)
+			break
+		}
+	}
+
+	if s.lastApplied != n.checked {
+		n.checked = s.lastApplied
+		var want []byte
+		switch {
+		case s.lastApplied == 0:
+			want = fsm.New().Snapshot()
+		case int(s.lastApplied) <= len(w.canon):
+			want = w.canon[s.lastApplied-1].state
+		}
+		if want == nil || !bytes.Equal(s.fsm.Snapshot(), want) {
+			w.fail("node %d says it applied index %d but its state is not the state at that index", n.id, s.lastApplied)
+		}
+	}
+
+	for idx := range n.pending {
+		if idx <= s.lastApplied {
+			w.fail("node %d applied past index %d and never answered the request waiting there", n.id, idx)
+			delete(n.pending, idx)
+		}
+	}
+}
+
+// --- clients -----------------------------------------------------------------
+
+func (w *sim) up() []*simNode {
+	var out []*simNode
+	for _, id := range w.ids {
+		if w.nodes[id].srv != nil {
+			out = append(out, w.nodes[id])
+		}
+	}
+	return out
+}
+
+// target is mostly a node that believes it leads, which after a partition may
+// be the wrong one.
+func (w *sim) target() *simNode {
+	up := w.up()
+	if len(up) == 0 {
+		return nil
+	}
+	var leaders []*simNode
+	for _, n := range up {
+		if n.srv.node.Role() == raft.Leader {
+			leaders = append(leaders, n)
+		}
+	}
+	if len(leaders) > 0 && w.rng.Float64() < 0.85 {
+		return leaders[w.rng.Intn(len(leaders))]
+	}
+	return up[w.rng.Intn(len(up))]
+}
+
+func (w *sim) submit(n *simNode, client int, op checker.Op) *simCall {
+	c := &simCall{node: n.id, boot: n.boots, op: op, deadline: w.tick + w.mix.patience}
+	c.op.Client, c.op.Call = client, w.now()
+	w.calls = append(w.calls, c)
+	if op.Type == checker.OpGet {
+		c.read = make(chan getResult, 1)
+		w.run(n, false, func(s *Server) { s.read(getReq{key: []byte(op.Key), resp: c.read}, n.pending) })
+		return c
+	}
+	data := fsm.EncodePut([]byte(op.Key), op.Value)
+	if op.Type == checker.OpDelete {
+		data = fsm.EncodeDelete([]byte(op.Key))
+	}
+	c.prop = make(chan proposeResult, 1)
+	w.run(n, false, func(s *Server) { s.propose([]proposeReq{{data: data, resp: c.prop}}, n.pending) })
+	return c
+}
+
+// poll records every answer that has arrived.
+func (w *sim) poll() {
+	for _, c := range w.calls {
+		if c.done {
+			continue
+		}
+		select {
+		case r := <-c.prop:
+			c.done = true
+			switch {
+			case r.applied:
+				w.record(c, false)
+			case r.err != nil && !c.gaveUp:
+				w.record(c, true)
+			}
+		case r := <-c.read:
+			c.done = true
+			if r.err == nil && !c.gaveUp {
+				c.op.ResultFound, c.op.ResultValue = r.found, r.value
+				w.record(c, false)
+			}
+		default:
+			down := w.nodes[c.node].srv == nil || w.nodes[c.node].boots != c.boot
+			if !c.gaveUp && (down || w.tick > c.deadline) {
+				c.gaveUp = true
+				if c.op.Type != checker.OpGet {
+					w.record(c, true) // it may yet commit
+				}
+			}
+		}
+	}
+}
+
+// record adds a call to the history. A write already recorded as in doubt that
+// then succeeds stays in doubt, which only makes the check more lenient.
+func (w *sim) record(c *simCall, inDoubt bool) {
+	if c.gaveUp && !inDoubt {
+		return
+	}
+	c.op.InDoubt = inDoubt
+	c.op.Return = w.now()
+	w.history = append(w.history, c.op)
+}
+
+func (w *sim) clientsStep(busy []*simCall) {
+	for i := range busy {
+		if c := busy[i]; c != nil && !c.done && !c.gaveUp {
+			continue
+		}
+		if len(w.calls) >= 140 || len(w.history) >= simOps-simClients || w.rng.Float64() > 0.12 {
+			continue
+		}
+		n := w.target()
+		if n == nil {
+			continue
+		}
+		op := checker.Op{Key: fmt.Sprintf("k%d", w.rng.Intn(simKeys))}
+		switch r := w.rng.Float64(); {
+		case r < 0.55:
+			op.Type, op.Value = checker.OpPut, []byte(fmt.Sprintf("v%d", w.clock))
+		case r < 0.65:
+			op.Type = checker.OpDelete
+		default:
+			op.Type = checker.OpGet
+		}
+		busy[i] = w.submit(n, i, op)
+	}
+}
+
+// --- faults ------------------------------------------------------------------
+
+func (w *sim) faults() {
+	switch r := w.rng.Float64(); {
+	case r < w.mix.partition: // partition: a random minority, often the leader alone
+		clear(w.side)
+		cut := w.ids[w.rng.Intn(len(w.ids))]
+		if n := w.target(); n != nil && w.rng.Intn(2) == 0 {
+			cut = n.id
+		}
+		w.side[cut] = 1
+		if len(w.ids) == 5 && w.rng.Intn(2) == 0 {
+			w.side[w.ids[w.rng.Intn(len(w.ids))]] = 1
+		}
+		w.note("partition %v", w.side)
+	case r < w.mix.partition+w.mix.heal:
+		clear(w.side)
+	}
+
+	up := w.up()
+	if len(up) == 0 {
+		return
+	}
+	n := up[w.rng.Intn(len(up))]
+	switch r := w.rng.Float64(); {
+	case r < 0.006: // power cut between two events
+		w.note("cut %d between events", n.id)
+		n.disk.cutDuring = "between events"
+		w.stats.cutDuring[n.disk.cutDuring]++
+		w.crash(n)
+	case r < 0.018: // power cut a few disk operations from now
+		n.disk.fuse = w.rng.Intn(6)
+	case r < 0.060: // power cut inside the next snapshot write or install
+		n.disk.aim = w.rng.Intn(12)
+	}
+
+	if w.reconfigures() && w.rng.Float64() < 0.012 {
+		if n := w.target(); n != nil && n.srv.node.Role() == raft.Leader {
+			perm := w.rng.Perm(len(w.ids))
+			next := []uint64{w.ids[perm[0]], w.ids[perm[1]], w.ids[perm[2]]}
+			resp := make(chan confResult, 1)
+			before := n.srv.node.LastIndex()
+			w.run(n, false, func(s *Server) { s.changeMembership(confReq{voters: next, resp: resp}, n.pending) })
+			if n.srv != nil && n.srv.node.LastIndex() > before {
+				w.stats.membershipChanges++
+				w.note("change %v", next)
+			}
+		}
+	}
+}
+
+// noise is background traffic: writes nobody waits for and the history does
+// not record. It fills logs quickly, so a partitioned leader builds up a long
+// tail that will have to be thrown away, and a cut-off follower falls behind
+// the leader's snapshot. State machine safety still covers every one of them.
+func (w *sim) noise() {
+	for _, n := range w.up() {
+		if n.srv == nil || n.srv.node.Role() != raft.Leader || w.rng.Float64() > w.mix.noise {
+			continue
+		}
+		resp := make(chan proposeResult, 1)
+		data := fsm.EncodePut([]byte("noise"), []byte(fmt.Sprintf("%d", w.tick)))
+		w.run(n, false, func(s *Server) { s.propose([]proposeReq{{data: data, resp: resp}}, n.pending) })
+	}
+}
+
+// --- the schedule ------------------------------------------------------------
+
+func (w *sim) step() {
+	w.tick++
+	if !w.healing {
+		w.faults()
+	}
+	for _, id := range w.ids {
+		n := w.nodes[id]
+		if n.srv == nil && w.tick >= n.upAt {
+			if !w.healing && w.rng.Float64() < 0.15 {
+				n.disk.fuse = w.rng.Intn(5) // power cut during recovery
+			}
+			w.start(n)
+		}
+		w.run(n, false, func(s *Server) { s.tick() })
+	}
+	due, later := w.due[:0], w.net[:0]
+	for _, f := range w.net {
+		if f.at <= w.tick {
+			due = append(due, f)
+		} else {
+			later = append(later, f)
+		}
+	}
+	w.net, w.due = later, due
+	w.rng.Shuffle(len(due), func(i, j int) { due[i], due[j] = due[j], due[i] })
+	for _, f := range due {
+		w.note("%d>%d %v t%d i%d m%d %v", f.m.From, f.m.To, f.m.Type, f.m.Term, f.m.LogIndex, f.m.Match, f.m.Reject)
+		w.run(w.nodes[f.m.To], f.m.Type == raft.MsgSnap, func(s *Server) { s.deliver(f.m) })
+	}
+}
+
+// settled returns the leader once every voter it knows of holds and has
+// applied everything in its log, past every index ever appended anywhere.
+func (w *sim) settled() *simNode {
+	for _, n := range w.up() {
+		s := n.srv
+		cfg := s.node.Config()
+		if s.node.Role() != raft.Leader || cfg.IsJoint() || s.lastApplied < w.maxIndex || s.lastApplied != s.node.LastIndex() {
+			continue
+		}
+		all := true
+		for _, id := range cfg.Voters {
+			v := w.nodes[id].srv
+			all = all && v != nil && v.lastApplied == s.lastApplied
+		}
+		if all {
+			return n
+		}
+	}
+	return nil
+}
+
+// drain heals every fault and waits for the cluster to agree. It writes filler
+// entries until the log is past every index a lost leader ever used, so that
+// every request still waiting on one of those indexes has to be answered.
+func (w *sim) drain() *simNode {
+	w.healing = true
+	clear(w.side)
+	for _, n := range w.up() {
+		n.disk.fuse, n.disk.aim = -1, -1
+	}
+	for _, id := range w.ids {
+		if n := w.nodes[id]; n.srv == nil {
+			n.disk.reboot()
+			n.upAt = w.tick
+		}
+	}
+	for i := 0; i < simHealTicks; i++ {
+		w.step()
+		w.poll()
+		if n := w.settled(); n != nil {
+			return n
+		}
+		for _, n := range w.up() {
+			if n.srv.node.Role() == raft.Leader && n.srv.lastApplied < w.maxIndex && i%2 == 0 {
+				resp := make(chan proposeResult, 1)
+				data := fsm.EncodePut([]byte("filler"), []byte("x"))
+				w.run(n, false, func(s *Server) { s.propose([]proposeReq{{data: data, resp: resp}}, n.pending) })
+			}
+		}
+	}
+	return nil
+}
+
+func (w *sim) runSchedule() {
+	busy := make([]*simCall, simClients)
+	for w.tick < simFaultTicks && len(w.violations) == 0 {
+		w.step()
+		w.poll()
+		w.clientsStep(busy)
+		w.noise()
+	}
+	if len(w.violations) > 0 {
+		return
+	}
+	leader := w.drain()
+	if leader == nil {
+		var where []string
+		for _, n := range w.up() {
+			st := n.srv.Status()
+			where = append(where, fmt.Sprintf("node %d %v term %d applied %d of %d %v", n.id, st.Role, st.Term, st.Applied, st.LastIndex, st.Config))
+		}
+		w.fail("the healed cluster did not converge: %s", strings.Join(where, "; "))
+		return
+	}
+
+	// Read every key back through the leader: a lost write shows up here.
+	for k := 0; k < simKeys && leader != nil; k++ {
+		c := w.submit(leader, simClients+1, checker.Op{Key: fmt.Sprintf("k%d", k), Type: checker.OpGet})
+		for i := 0; i < 100 && !c.done; i++ {
+			w.step()
+			w.poll()
+		}
+		if !c.done {
+			w.fail("a read on a healed cluster was never answered")
+		}
+	}
+	for _, c := range w.calls {
+		n := w.nodes[c.node]
+		if !c.done && n.srv != nil && n.boots == c.boot && slices.Contains(leader.srv.node.Config().Voters, c.node) {
+			w.fail("a request to node %d, which stayed up, was never answered", c.node)
+		}
+	}
+	// A write still unanswered may have taken effect. Leaving it out of the
+	// history would make a later read of its value look impossible.
+	for _, c := range w.calls {
+		if !c.done && !c.gaveUp && c.op.Type != checker.OpGet {
+			w.record(c, true)
+		}
+	}
+	for _, res := range checker.Check(w.history) {
+		if !res.Linearizable {
+			w.fail("not linearizable: key %q over %d operations", res.Key, res.OpCount)
+		}
+	}
+}
+
+func runSim(seed int64) *sim {
+	w := newSim(seed)
+	w.runSchedule()
+	w.stats.ops = len(w.history)
+	for _, op := range w.history {
+		if op.InDoubt {
+			w.stats.inDoubt++
+		}
+	}
+	return w
+}
+
+// TestSimCrashSchedules is the main run. Raise -quorum.sim.seeds for more, and
+// rerun one failure with -quorum.sim.seedbase=<seed> -quorum.sim.seeds=1.
+func TestSimCrashSchedules(t *testing.T) {
+	type failure struct {
+		seed      int64
+		threshold uint64
+		machines  int
+		report    []string
+	}
+	var (
+		mu       sync.Mutex
+		total    simStats
+		failures []failure
+		wg       sync.WaitGroup
+	)
+	// Schedules allocate a lot and keep almost nothing, so collect less often.
+	defer debug.SetGCPercent(debug.SetGCPercent(400))
+
+	// Only the result of each schedule is kept: a long run would not fit in
+	// memory otherwise.
+	seeds := make(chan int64)
+	for range min(runtime.GOMAXPROCS(0), 6) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for seed := range seeds {
+				w := runSim(seed)
+				mu.Lock()
+				total.add(w.stats)
+				if len(w.violations) > 0 {
+					failures = append(failures, failure{seed, w.threshold, len(w.ids), w.violations})
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	for i := range *simSeeds {
+		seeds <- *simSeedBase + int64(i)
+	}
+	close(seeds)
+	wg.Wait()
+
+	sort.Slice(failures, func(i, j int) bool { return failures[i].seed < failures[j].seed })
+	kinds := map[string]int{}
+	for i, f := range failures {
+		if i < 3 {
+			t.Errorf("seed %d (threshold %d, %d machines): %s", f.seed, f.threshold, f.machines, strings.Join(f.report, "\n    "))
+		}
+		_, msg, _ := strings.Cut(f.report[0], ": ")
+		kinds[strings.TrimRight(strings.SplitN(msg, ":", 2)[0], "0123456789")]++
+	}
+	failed := len(failures)
+	t.Logf("sim: seeds %d-%d, %d schedules, %d with a violation", *simSeedBase, *simSeedBase+int64(*simSeeds)-1, total.seeds, failed)
+	t.Logf("sim: %d client operations (%d in doubt), %d compactions, %d snapshots installed, %d membership changes",
+		total.ops, total.inDoubt, total.compactions, total.installs, total.membershipChanges)
+	t.Logf("sim: %d power cuts, %d while installing a leader's snapshot, %d during recovery", total.crashes, total.crashesInInstall, total.crashesInRecovery)
+	steps := make([]string, 0, len(total.cutDuring))
+	for k := range total.cutDuring {
+		steps = append(steps, k)
+	}
+	sort.Strings(steps)
+	for _, k := range steps {
+		t.Logf("sim:   cut at %-28s %6d", k, total.cutDuring[k])
+	}
+	if failed > 0 {
+		t.Errorf("%d of %d schedules found a violation", failed, total.seeds)
+		for k, v := range kinds {
+			t.Logf("sim:   first violation of %d schedules: %s", v, k)
+		}
+	}
+	// A run that cut no power inside a snapshot proves nothing about snapshots.
+	if *simSeeds >= 100 && (total.installs == 0 || total.crashesInInstall == 0 || total.cutDuring["snapshot write"] == 0) {
+		t.Errorf("the schedules never reached a snapshot install or cut power inside a snapshot write")
+	}
+}
+
+func TestSimIsDeterministic(t *testing.T) {
+	for seed := int64(1); seed <= 12; seed++ {
+		a, b := runSim(seed), runSim(seed)
+		if a.trace != b.trace || len(a.history) != len(b.history) {
+			t.Fatalf("seed %d ran differently the second time", seed)
+		}
+	}
+}

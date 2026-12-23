@@ -1,6 +1,9 @@
 package raft
 
-import "errors"
+import (
+	"errors"
+	"slices"
+)
 
 // None is the sentinel node id meaning "no one": no vote cast, no leader known.
 const None uint64 = 0
@@ -153,6 +156,12 @@ func (n *Node) Restore(term, vote uint64, entries []Entry) {
 	// are already in the snapshot.
 	n.log.entries = n.log.entries[:1]
 	for _, e := range entries {
+		// A log that disagrees with the snapshot at the snapshot's own index is
+		// a different history from there on. It is only on disk because power
+		// was lost before the install rewrote it, so none of the rest is kept.
+		if e.Index == n.log.offset() && e.Term != n.log.term(e.Index) {
+			break
+		}
 		if e.Index > n.log.offset() {
 			n.log.entries = append(n.log.entries, e)
 		}
@@ -291,9 +300,13 @@ func (n *Node) Step(m Message) {
 	// A vote request from a node outside our configuration is ignored outright
 	// — not answered, and crucially not allowed to bump our term, which is
 	// what stops a removed server from unseating a healthy leader forever.
-	// Discarding it is safe because a non-voter cannot be part of any quorum,
-	// so this can never block a legitimate election. See docs/DESIGN.md §10.1.
-	if m.Type == MsgVote && !n.config.IsVoter(m.From) {
+	//
+	// Unless its log is newer than ours. Then it is our configuration that may
+	// be out of date, the candidate may have been added since, and ignoring it
+	// can leave a cluster unable to elect anyone. Answering is always safe:
+	// safety rests on the log check and on one vote per term. See
+	// docs/DESIGN.md §10.1.
+	if m.Type == MsgVote && !n.config.IsVoter(m.From) && !n.log.newer(m.LogIndex, m.LogTerm) {
 		return
 	}
 
@@ -378,7 +391,7 @@ func (n *Node) campaign() {
 	// campaign: it cannot win (nobody counts its vote) and every attempt is
 	// pure disruption. This covers the removed server that *has* learned of
 	// its removal; Step's MsgVote filter covers the one that has not.
-	if !n.config.IsVoter(n.id) {
+	if !n.mayCampaign() {
 		n.resetElectionTimeout()
 		return
 	}
@@ -401,6 +414,19 @@ func (n *Node) campaign() {
 			LogTerm:  n.log.lastTerm(),
 		})
 	}
+}
+
+// mayCampaign: a voter may. So may a node that a configuration entry has just
+// removed, until that entry commits (Raft dissertation §4.2.2). Without this,
+// a removed node holding the longest log will neither campaign nor vote for a
+// shorter one, and if the remaining voters need it for the old majority of a
+// joint configuration, nobody can ever be elected again.
+func (n *Node) mayCampaign() bool {
+	if n.config.IsVoter(n.id) {
+		return true
+	}
+	i := n.lastConfigIndex()
+	return i > n.log.committed && n.configAt(i-1).IsVoter(n.id)
 }
 
 // --- vote handling -----------------------------------------------------------
@@ -580,6 +606,21 @@ func (n *Node) maybeLeaveJoint() {
 	}
 }
 
+// tellRemoved sends one more AppendEntries to the nodes a configuration entry
+// removed, if that entry committed just now. Until a removed node hears that,
+// it still campaigns (see mayCampaign). Nothing depends on it arriving.
+func (n *Node) tellRemoved(committedBefore uint64) {
+	i := n.lastConfigIndex()
+	if i <= committedBefore || i > n.log.committed || n.config.IsJoint() {
+		return
+	}
+	for _, id := range n.configAt(i - 1).All() {
+		if id != n.id && !slices.Contains(n.config.Replicas(), id) {
+			n.sendAppend(id)
+		}
+	}
+}
+
 // maybeStepDownAfterRemoval makes a leader that removed itself stop leading,
 // once the configuration that excludes it has committed. Waiting for the
 // commit rather than stepping down as soon as the entry is appended matters:
@@ -628,9 +669,11 @@ func (n *Node) stepAppendResp(m Message) {
 func (n *Node) maybeCommit() {
 	mid := n.config.committedIndex(func(id uint64) uint64 { return n.match[id] })
 	if mid > n.log.committed && n.log.term(mid) == n.term {
+		before := n.log.committed
 		n.log.commitTo(mid)
 		// Let followers learn the new commit index promptly.
 		n.broadcastAppend()
+		n.tellRemoved(before)
 		// A newly committed configuration entry may be the joint one (finish
 		// the change) or a final one that no longer includes this node (stop
 		// leading). Both are consequences of the commit index moving, so this

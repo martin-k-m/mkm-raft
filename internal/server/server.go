@@ -60,6 +60,10 @@ type Config struct {
 	// batches at the cost of adding latency to a lightly loaded cluster, which
 	// is the wrong trade for a system whose writes already cost a disk sync.
 	MaxBatchSize int
+
+	// fs replaces the disk under the log and snapshot. Tests only: the crash
+	// simulator uses it to cut power between two writes. Nil means the real one.
+	fs storage.FS
 }
 
 // defaultMaxBatch bounds a single fsync's worth of proposals. The ceiling
@@ -150,6 +154,11 @@ type Server struct {
 	store  *storage.Storage
 	fsm    *fsm.FSM
 	sender *transport.Sender
+	// send ships one outbound message. It is sender.Send except under the
+	// simulator, which carries messages itself.
+	send func(raft.Message)
+	// onApply, if set, observes every entry as it is applied. Tests only.
+	onApply func(raft.Entry)
 
 	lastApplied uint64
 
@@ -239,7 +248,14 @@ func New(cfg Config) (*Server, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	store, err := storage.Open(filepath.Join(cfg.DataDir, fmt.Sprintf("node-%d.log", cfg.ID)))
+	path := filepath.Join(cfg.DataDir, fmt.Sprintf("node-%d.log", cfg.ID))
+	var store *storage.Storage
+	var err error
+	if cfg.fs != nil {
+		store, err = storage.OpenFS(cfg.fs, path)
+	} else {
+		store, err = storage.Open(path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -267,6 +283,14 @@ func New(cfg Config) (*Server, error) {
 		applied = snap.Index
 	}
 	node.Restore(term, vote, entries)
+	// A power cut between writing a snapshot and rewriting the log leaves both
+	// on disk. Finish the job now: appending to the old log would put new
+	// entries after ones the snapshot replaced or contradicts.
+	if snap != nil && len(entries) > 0 && entries[0].Index <= snap.Index {
+		if err := store.Compact(snap.Index, term, vote, node.Entries()[1:]); err != nil {
+			return nil, fmt.Errorf("server: finish an interrupted compaction: %w", err)
+		}
+	}
 
 	sender := transport.NewSender()
 	sender.SetAddrs(cfg.Addrs)
@@ -278,6 +302,7 @@ func New(cfg Config) (*Server, error) {
 		fsm:         machine,
 		lastApplied: applied,
 		sender:      sender,
+		send:        sender.Send,
 		inbox:       make(chan raft.Message, 256),
 		proposeCh:   make(chan proposeReq),
 		getCh:       make(chan getReq),
@@ -416,7 +441,7 @@ func (s *Server) ChangeMembership(voters []uint64) (index uint64, leaderHint uin
 		return 0, r.leader, r.err
 	}
 	if !r.done {
-		return 0, r.leader, errors.New("server: configuration change was not committed (this node lost leadership, or the server stopped, before it did)")
+		return 0, r.leader, errors.New("server: configuration change was not seen to commit (this node lost leadership, stopped, or installed a snapshot over it)")
 	}
 	return r.index, 0, nil
 }
@@ -436,7 +461,7 @@ func (s *Server) AddLearner(ids ...uint64) (index uint64, leaderHint uint64, err
 		return 0, r.leader, r.err
 	}
 	if !r.done {
-		return 0, r.leader, errors.New("server: learner change was not committed (this node lost leadership, or the server stopped, before it did)")
+		return 0, r.leader, errors.New("server: learner change was not seen to commit (this node lost leadership, stopped, or installed a snapshot over it)")
 	}
 	return r.index, 0, nil
 }
@@ -572,144 +597,189 @@ func (s *Server) loop() {
 			return
 
 		case <-ticker.C:
-			before := s.snapshot()
-			s.node.Tick()
-			s.afterStep(before)
+			s.tick()
 
 		case m := <-s.inbox:
-			before := s.snapshot()
-			s.node.Step(m)
-			s.afterStep(before)
+			s.deliver(m)
 
 		case req := <-s.proposeCh:
 			// Everything already queued on the channel goes into the same log
 			// write and the same fsync. Under load this is the whole
 			// optimization: the cost of a write is one disk sync, and one sync
 			// can carry as many entries as have arrived. See docs/DECISIONS.md §4.
-			batch := s.drainProposals(req)
-			if lead, ok := s.acceptingProposals(); !ok {
-				for _, r := range batch {
-					r.resp <- proposeResult{leader: lead}
-				}
-				continue
-			}
-			before := s.snapshot()
-			term := s.node.Term()
-			first := s.node.LastIndex() + 1
-			entries := make([]raft.Entry, len(batch))
-			for i, r := range batch {
-				entries[i] = raft.Entry{Data: r.data}
-			}
-			s.node.Step(raft.Message{Type: raft.MsgProp, Entries: entries})
-			s.afterStep(before)
-			// The entries were appended in order from first, so the i-th
-			// request owns index first+i.
-			for i, r := range batch {
-				resp := r.resp
-				pending[first+uint64(i)] = pendingEntry{term: term, resolve: func(applied bool) {
-					if !applied {
-						resp <- proposeResult{err: errors.New("server: proposal was not committed (this node lost leadership, or the server stopped, before it did)")}
-						return
-					}
-					resp <- proposeResult{applied: true}
-				}}
-			}
+			s.propose(s.drainProposals(req), pending)
 
 		case req := <-s.learnerCh:
-			// A learner entry is an ordinary log entry and resolves through the
-			// same pending map as a membership change; it just does not need
-			// joint consensus to get there. See raft.Node.AddLearner.
-			before := s.snapshot()
-			term := s.node.Term()
-			idx, err := s.node.AddLearner(req.ids...)
-			s.afterStep(before)
-			if err != nil {
-				req.resp <- confResult{leader: s.node.Lead(), err: err}
-				continue
-			}
-			pending[idx] = pendingEntry{term: term, resolve: func(applied bool) {
-				req.resp <- confResult{index: idx, done: applied}
-			}}
+			s.addLearner(req, pending)
 
 		case req := <-s.confCh:
-			// A membership change is a log entry like any other, so it
-			// resolves through the same pending map — and, like a Propose,
-			// only counts as committed if the entry that lands at its index
-			// still carries the term it was appended in.
-			before := s.snapshot()
-			term := s.node.Term()
-			idx, err := s.node.ProposeConfChange(req.voters)
-			s.afterStep(before)
-			if err != nil {
-				req.resp <- confResult{leader: s.node.Lead(), err: err}
-				continue
-			}
-			pending[idx] = pendingEntry{term: term, resolve: func(applied bool) {
-				req.resp <- confResult{index: idx, done: applied}
-			}}
+			s.changeMembership(req, pending)
 
 		case req := <-s.transferCh:
-			// Nothing is appended and nothing is persisted: the leader only
-			// records the target and may send it entries or a TimeoutNow.
-			before := s.snapshot()
-			err := s.node.TransferLeadership(req.to)
-			s.afterStep(before)
-			req.resp <- transferResult{leader: s.node.Lead(), err: err}
+			s.transfer(req)
 
 		case req := <-s.getCh:
-			if lead, ok := s.acceptingProposals(); !ok {
-				req.resp <- getResult{leader: lead, err: errNotLeader}
-				continue
-			}
-			// A linearizable read barrier: propose a no-op entry (fsm.Apply
-			// already treats nil Data as a no-op — the same shape as the
-			// no-op a new leader appends on election, raft.Node.becomeLeader)
-			// and only read the state machine once THAT entry has committed
-			// and applied, rather than answering from whatever is in the
-			// fsm right now.
-			//
-			// This is what actually closes the gap fsm.FSM.Get's doc warns
-			// about: a leader that has lost contact with the majority (a
-			// network partition, most concretely) can still believe it's
-			// the leader and can still answer a plain local read with data
-			// that's already stale relative to what the real majority has
-			// gone on to commit — internal/checker's chaos test caught
-			// exactly this once the fault window was widened enough to
-			// outlast an election. A no-op can only ever commit with a real
-			// majority behind it, so a stale/partitioned leader's read
-			// barrier simply never commits, and the read never answers,
-			// instead of answering wrong — the same fail-closed choice
-			// docs/DESIGN.md §1 makes for writes under a partition, now
-			// applied to reads too. The cost is real: every Get now pays a
-			// full replication round trip and a durable log entry, and (like
-			// Propose already did) has no timeout of its own — a caller stuck
-			// behind a permanently unreachable majority blocks forever, same
-			// as an undeliverable Propose already could.
-			before := s.snapshot()
-			term := s.node.Term()
-			idx := s.node.LastIndex() + 1
-			s.node.Step(raft.Message{Type: raft.MsgProp, Entries: []raft.Entry{{Data: nil}}})
-			s.afterStep(before)
-			pending[idx] = pendingEntry{term: term, resolve: func(applied bool) {
-				if !applied {
-					req.resp <- getResult{err: errors.New("server: read barrier was not committed (this node lost leadership, or the server stopped, before it did)")}
-					return
-				}
-				v, ok := s.fsm.Get(req.key)
-				req.resp <- getResult{value: v, found: ok}
-			}}
+			s.read(req, pending)
 		}
 
-		resolved := s.applyCommitted(pending)
-		s.maybeCompact()
-		s.publishStatus()
-		// Resolved last, so a caller that returns from Propose or Get and then
-		// reads Status sees its own entry rather than the view from before it
-		// committed.
-		for _, resolve := range resolved {
-			resolve()
-		}
+		s.settle(pending)
 	}
+}
+
+// The methods below are the loop's body, one per event. Only the loop goroutine
+// calls them, or the simulator, which is single threaded and has no loop.
+
+func (s *Server) tick() {
+	before := s.snapshot()
+	s.node.Tick()
+	s.afterStep(before)
+}
+
+func (s *Server) deliver(m raft.Message) {
+	before := s.snapshot()
+	s.node.Step(m)
+	s.afterStep(before)
+}
+
+// settle finishes an event: apply what committed, compact, publish.
+func (s *Server) settle(pending map[uint64]pendingEntry) {
+	resolved := s.applyCommitted(pending)
+	s.maybeCompact()
+	s.publishStatus()
+	// Resolved last, so a caller that returns from Propose or Get and then
+	// reads Status sees its own entry rather than the view from before it
+	// committed.
+	for _, resolve := range resolved {
+		resolve()
+	}
+}
+
+func (s *Server) propose(batch []proposeReq, pending map[uint64]pendingEntry) {
+	if lead, ok := s.acceptingProposals(); !ok {
+		for _, r := range batch {
+			r.resp <- proposeResult{leader: lead}
+		}
+		return
+	}
+	before := s.snapshot()
+	term := s.node.Term()
+	first := s.node.LastIndex() + 1
+	entries := make([]raft.Entry, len(batch))
+	for i, r := range batch {
+		entries[i] = raft.Entry{Data: r.data}
+	}
+	s.node.Step(raft.Message{Type: raft.MsgProp, Entries: entries})
+	s.afterStep(before)
+	// The entries were appended in order from first, so the i-th request owns
+	// index first+i.
+	for i, r := range batch {
+		resp := r.resp
+		await(pending, first+uint64(i), pendingEntry{term: term, resolve: func(applied bool) {
+			if !applied {
+				resp <- proposeResult{err: errors.New("server: proposal was not seen to commit (this node lost leadership, stopped, or installed a snapshot over it)")}
+				return
+			}
+			resp <- proposeResult{applied: true}
+		}})
+	}
+}
+
+// addLearner: a learner entry is an ordinary log entry and resolves through the
+// same pending map as a membership change; it just does not need joint
+// consensus to get there. See raft.Node.AddLearner.
+func (s *Server) addLearner(req learnerReq, pending map[uint64]pendingEntry) {
+	before := s.snapshot()
+	term := s.node.Term()
+	idx, err := s.node.AddLearner(req.ids...)
+	s.afterStep(before)
+	if err != nil {
+		req.resp <- confResult{leader: s.node.Lead(), err: err}
+		return
+	}
+	await(pending, idx, pendingEntry{term: term, resolve: func(applied bool) {
+		req.resp <- confResult{index: idx, done: applied}
+	}})
+}
+
+// changeMembership: a membership change is a log entry like any other, so it
+// resolves through the same pending map, and like a Propose it only counts as
+// committed if the entry that lands at its index still carries the term it was
+// appended in.
+func (s *Server) changeMembership(req confReq, pending map[uint64]pendingEntry) {
+	before := s.snapshot()
+	term := s.node.Term()
+	idx, err := s.node.ProposeConfChange(req.voters)
+	s.afterStep(before)
+	if err != nil {
+		req.resp <- confResult{leader: s.node.Lead(), err: err}
+		return
+	}
+	await(pending, idx, pendingEntry{term: term, resolve: func(applied bool) {
+		req.resp <- confResult{index: idx, done: applied}
+	}})
+}
+
+// transfer appends nothing and persists nothing: the leader only records the
+// target and may send it entries or a TimeoutNow.
+func (s *Server) transfer(req transferReq) {
+	before := s.snapshot()
+	err := s.node.TransferLeadership(req.to)
+	s.afterStep(before)
+	req.resp <- transferResult{leader: s.node.Lead(), err: err}
+}
+
+func (s *Server) read(req getReq, pending map[uint64]pendingEntry) {
+	if lead, ok := s.acceptingProposals(); !ok {
+		req.resp <- getResult{leader: lead, err: errNotLeader}
+		return
+	}
+	// A linearizable read barrier: propose a no-op entry (fsm.Apply
+	// already treats nil Data as a no-op — the same shape as the
+	// no-op a new leader appends on election, raft.Node.becomeLeader)
+	// and only read the state machine once THAT entry has committed
+	// and applied, rather than answering from whatever is in the
+	// fsm right now.
+	//
+	// This is what actually closes the gap fsm.FSM.Get's doc warns
+	// about: a leader that has lost contact with the majority (a
+	// network partition, most concretely) can still believe it's
+	// the leader and can still answer a plain local read with data
+	// that's already stale relative to what the real majority has
+	// gone on to commit — internal/checker's chaos test caught
+	// exactly this once the fault window was widened enough to
+	// outlast an election. A no-op can only ever commit with a real
+	// majority behind it, so a stale/partitioned leader's read
+	// barrier simply never commits, and the read never answers,
+	// instead of answering wrong — the same fail-closed choice
+	// docs/DESIGN.md §1 makes for writes under a partition, now
+	// applied to reads too. The cost is real: every Get now pays a
+	// full replication round trip and a durable log entry, and (like
+	// Propose already did) has no timeout of its own — a caller stuck
+	// behind a permanently unreachable majority blocks forever, same
+	// as an undeliverable Propose already could.
+	before := s.snapshot()
+	term := s.node.Term()
+	idx := s.node.LastIndex() + 1
+	s.node.Step(raft.Message{Type: raft.MsgProp, Entries: []raft.Entry{{Data: nil}}})
+	s.afterStep(before)
+	await(pending, idx, pendingEntry{term: term, resolve: func(applied bool) {
+		if !applied {
+			req.resp <- getResult{err: errors.New("server: read barrier was not seen to commit (this node lost leadership, stopped, or installed a snapshot over it)")}
+			return
+		}
+		v, ok := s.fsm.Get(req.key)
+		req.resp <- getResult{value: v, found: ok}
+	}})
+}
+
+// await registers who is waiting on index. A node that loses leadership and
+// wins it back can append at an index somebody is still waiting on; that entry
+// is gone, so its caller is answered now instead of being forgotten.
+func await(pending map[uint64]pendingEntry, index uint64, pe pendingEntry) {
+	if old, ok := pending[index]; ok {
+		old.resolve(false)
+	}
+	pending[index] = pe
 }
 
 // acceptingProposals reports whether this node will append a client entry
@@ -796,7 +866,7 @@ func (s *Server) afterStep(before logSnapshot) {
 	}
 
 	for _, m := range s.node.ReadMessages() {
-		s.sender.Send(m)
+		s.send(m)
 	}
 }
 
@@ -814,6 +884,9 @@ func (s *Server) applyCommitted(pending map[uint64]pendingEntry) []func() {
 	var resolved []func()
 	for _, e := range s.node.CommittedEntries(s.lastApplied) {
 		s.lastApplied = e.Index
+		if s.onApply != nil {
+			s.onApply(e)
+		}
 		// A configuration entry is consensus bookkeeping, not a key-value
 		// command: raft.Node has already acted on it (on append, not here),
 		// and handing its encoded membership to the fsm would be decoded as
@@ -827,6 +900,16 @@ func (s *Server) applyCommitted(pending map[uint64]pendingEntry) []func() {
 			delete(pending, s.lastApplied)
 			applied := pe.term == e.Term
 			resolved = append(resolved, func() { pe.resolve(applied) })
+		}
+	}
+	// A leader's snapshot moves lastApplied forward without applying the entries
+	// under it, so a request waiting on one of those indexes would otherwise wait
+	// for ever. The snapshot cannot say whether that entry is in it, so the
+	// caller is told the outcome is unknown.
+	for idx, pe := range pending {
+		if idx <= s.lastApplied {
+			delete(pending, idx)
+			resolved = append(resolved, func() { pe.resolve(false) })
 		}
 	}
 	return resolved

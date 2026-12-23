@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"os"
+	"path/filepath"
 
 	"github.com/martin-k-m/quorum/internal/raft"
 )
@@ -46,19 +47,30 @@ const (
 // concurrent use; callers (the future server package) are expected to
 // serialize access, same as strata's WAL.
 type Storage struct {
-	f    *os.File
+	fs   FS
+	f    File
 	path string // kept so Compact can rewrite the file and SaveSnapshot can sit beside it
 }
 
 // Open opens (creating if absent) the durable log at path. Call Recover
 // before making any Append call to position the file correctly and to learn
 // what was already durable.
-func Open(path string) (*Storage, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+func Open(path string) (*Storage, error) { return OpenFS(osFS{}, path) }
+
+// OpenFS is Open on a caller's disk.
+func OpenFS(fsys FS, path string) (*Storage, error) {
+	f, err := fsys.OpenFile(path, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return nil, fmt.Errorf("storage: open %s: %w", path, err)
 	}
-	return &Storage{f: f, path: path}, nil
+	// A new file is not durable until the directory that names it is. Without
+	// this, a power cut can take the whole log with it: every fsync into the
+	// file was real, and there is no longer a file.
+	if err := fsys.SyncDir(filepath.Dir(path)); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("storage: sync directory of %s: %w", path, err)
+	}
+	return &Storage{fs: fsys, f: f, path: path}, nil
 }
 
 // Recover replays every whole, checksum-valid record in file order, drops a
@@ -69,11 +81,10 @@ func Open(path string) (*Storage, error) {
 // entries from the in-progress result exactly as it did live, so the return
 // value reflects the log's final state, not its full history.
 func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error) {
-	info, err := s.f.Stat()
+	size, err := s.f.Size()
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("storage: stat: %w", err)
 	}
-	size := info.Size()
 
 	var pos int64
 	for pos+8 <= size {

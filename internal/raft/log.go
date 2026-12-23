@@ -74,6 +74,12 @@ func (l *raftLog) upToDate(lastI, lastT uint64) bool {
 	return lastT > l.lastTerm() || (lastT == l.lastTerm() && lastI >= l.lastIndex())
 }
 
+// newer reports whether a log ending at (lastI, lastT) is strictly ahead of this
+// one by the same rule.
+func (l *raftLog) newer(lastI, lastT uint64) bool {
+	return lastT > l.lastTerm() || (lastT == l.lastTerm() && lastI > l.lastIndex())
+}
+
 // append adds entries to the end of the log. The caller guarantees their indices
 // continue from lastIndex; used by a leader appending its own proposals.
 func (l *raftLog) append(ents ...Entry) {
@@ -87,22 +93,25 @@ func (l *raftLog) append(ents ...Entry) {
 // last entry now guaranteed present, with ok = true. If the prev-entry does not
 // match, it makes no change and returns ok = false.
 //
+// lastNew is what the follower reports back as matching the leader, so it must
+// not reach past what is known to match: what this message proved, or what is
+// already committed. Entries further on may be left over from an old leader,
+// and counting them would commit entries this node does not hold.
+//
 // A prevIndex below the snapshot passes the consistency check without a term to
 // compare against. That is sound rather than a shortcut: a snapshot is built
 // only from committed entries, so every index it covers is already agreed
 // cluster-wide and there is nothing left to disagree about.
 func (l *raftLog) maybeAppend(prevIndex, prevTerm uint64, ents []Entry) (lastNew uint64, ok bool) {
 	if prevIndex < l.offset() {
+		lastNew = max(l.committed, prevIndex+uint64(len(ents)))
 		for len(ents) > 0 && ents[0].Index <= l.offset() {
 			ents = ents[1:]
 		}
 		if len(ents) > 0 {
 			l.splice(ents)
 		}
-		// Everything up to lastIndex is present, and answering with the log's
-		// own end rather than the tail of this message keeps the leader's match
-		// index monotone when it was sending from behind the snapshot.
-		return l.lastIndex(), true
+		return lastNew, true
 	}
 	if !l.matchTerm(prevIndex, prevTerm) {
 		return 0, false
