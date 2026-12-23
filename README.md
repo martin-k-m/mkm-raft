@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-# quorum
+# mkm-raft
 
 **quorum is a key-value store in Go that replicates every write across a cluster with the Raft consensus algorithm, written from the protocol up.**
 
@@ -16,6 +16,10 @@
 *The dashboard after stopping the leader. The other two nodes elected a new one, and the next write still committed.*
 
 It runs on 3 or 5 nodes and offers `get`, `put` and `delete`, linearizable on single keys. With a majority of nodes reachable it serves reads and writes. With only a minority it commits no writes and answers no reads, so the copies cannot drift apart. The store has no third-party dependencies.
+
+## Also here
+
+- **[lincheck](lincheck/)**: the linearizability checker, usable against other systems through a small adapter.
 
 ## Quick start
 
