@@ -1,28 +1,37 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/martin-k-m/quorum/main/assets/quorum-mark-dark.png">
-    <img src="https://raw.githubusercontent.com/martin-k-m/quorum/main/assets/quorum-mark.png" width="132" alt="quorum">
+    <img src="https://raw.githubusercontent.com/martin-k-m/quorum/main/assets/quorum-mark.png" width="96" alt="quorum logo">
   </picture>
 </p>
 
 # quorum
 
-**A linearizable, replicated key-value store built on the Raft consensus
-algorithm, in Go, from the protocol up.**
+**quorum is a key-value store in Go that replicates every write across a cluster with the Raft consensus algorithm, written from the protocol up.**
 
 [![CI](https://github.com/martin-k-m/quorum/actions/workflows/ci.yml/badge.svg)](https://github.com/martin-k-m/quorum/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/badge/Go-00ADD8?style=flat-square&logo=go&logoColor=fff)](https://go.dev)
-[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-## At a glance
+![The cluster dashboard: node 3 is stopped, node 2 leads term 2, and a write has committed on the two remaining nodes](docs/img/dashboard.png)
 
-**What it is.** A key-value store (`get`, `put`, `delete`) replicated across 3 or
-5 nodes with the Raft consensus algorithm, written in Go with no third-party
-dependencies. It is linearizable on single keys. With a majority of nodes
-reachable it serves reads and writes. With only a minority reachable it refuses
-writes instead of diverging.
+*The dashboard after stopping the leader. The other two nodes elected a new one, and the next write still committed.*
 
-**Run it.** You need Go 1.24 or newer.
+It runs on 3 or 5 nodes and offers `get`, `put` and `delete`, linearizable on single keys. With a majority of nodes reachable it serves reads and writes. With only a minority it commits no writes and answers no reads, so the copies cannot drift apart. The store has no third-party dependencies.
+
+## Quick start
+
+### See it in the browser
+
+You need Docker.
+
+```sh
+docker compose up --build
+```
+
+Open <http://localhost:8080>. It is a three-node cluster you can write to, and whose nodes you can stop and start while you watch the elections. The page is React and TypeScript on a small Go API, with the history in Postgres. The dashboard was built with Claude Code under Martin Muskov's direction. Details: [dashboard/README.md](dashboard/README.md).
+
+### Use it from the command line
+
+You need Go 1.24 or newer.
 
 ```sh
 go build ./cmd/quorum
@@ -32,254 +41,9 @@ PEERS=1=localhost:9001,2=localhost:9002,3=localhost:9003
 ./quorum serve -id 3 -peers $PEERS -data ./data3 &
 ```
 
-Only the leader accepts writes. A follower names the leader, and you retry
-there. The leader can be a different node on your run:
+Only the leader accepts requests. A follower names the leader, and you retry there. The leader can be a different node on your run.
 
 ```
-$ ./quorum put -addr localhost:9001 -key hello -value world
-quorum: not the leader; current leader is node 3
-$ ./quorum put -addr localhost:9003 -key hello -value world
-ok
-$ ./quorum get -addr localhost:9003 -key hello
-world
-```
-
-Run the tests with `go test ./... -race`. More commands are in
-[Run a cluster](#run-a-cluster) below.
-
-**What is tested.**
-
-- A linearizability checker (`internal/checker`) judges the recorded history of
-  concurrent clients against live 3-node and 5-node clusters. It is checked with
-  200 randomized fault runs (partitions, message loss, restarts): about 48,000
-  operations, 0 violations. A shorter test cuts node 1 off from the other two:
-  25 schedules, 3,000 operations, 0 violations. Node 1 was a follower in the runs
-  inspected, so that shorter test does not cover leader failure.
-- The Raft core has no I/O, no clock and no goroutines, and a seeded simulator
-  injects drops, duplicates, delays and partitions, so a failing run can be
-  replayed from its seed.
-- The durable log is truncated at every byte offset, and recovery must always
-  give a clean prefix.
-- There are also a randomized soak test with crash-restarts and a test that
-  changes cluster membership during a partition.
-- CI runs `gofmt`, `go vet`, the tests with the race detector, and a build on
-  every push and pull request.
-
-The checker in `internal/checker` was extracted into
-[lincheck](https://github.com/martin-k-m/lincheck), which runs the same kind of
-search against etcd, Consul and Redis.
-
-**The hard part.** Making "linearizable" something a test can fail. Building the
-checker turned up three bugs: one in the checker and two in the store. The worst
-was that a node cut off from the majority kept answering reads from stale data.
-Reads now commit a barrier entry through the log first, so an isolated node's
-read never completes. The other was a table of waiting callers keyed only by log
-index, which let a discarded write report success after Raft reused the index.
-Both are written up in [docs/BUGS.md](docs/BUGS.md).
-
-**Limits.**
-
-- Single-key operations only. No multi-key transactions and no sharding: one Raft
-  group, one keyspace.
-- Reads are correct but not fast. Every `get` costs a replication round trip,
-  because there is no lease read or follower read. Proposals are batched but
-  replication is not pipelined.
-- The peer protocol is `net/rpc` over plain TCP with no TLS and no
-  authentication. Run it only on a network you control.
-- Log compaction exists but is off by default.
-- The evidence for linearizability is many checked random histories, not a
-  proof. It means no violation has been found, not that none exists.
-- It is a from-scratch implementation of the algorithm, not a competitor to etcd.
-  The latest release is [v0.1.0](https://github.com/martin-k-m/quorum/releases/tag/v0.1.0).
-  Since then `main` has only test cleanup, CI and README changes.
-
-Where [strata](https://github.com/martin-k-m/strata) is a storage engine correct
-on one machine, `quorum` is the layer that makes a *cluster* agree: a value that
-was acknowledged survives the loss of a minority of nodes, and every surviving
-node reads it back the same way, across crashes and leader changes.
-
-It is the CP corner of CAP on purpose — with a majority of nodes reachable it
-serves reads and writes; with only a minority, it refuses writes rather than
-diverge. A database of record should lose availability, not correctness, when
-the network breaks.
-
-## Dashboard
-
-`docker compose up --build`, then open <http://localhost:8080>: a three-node
-cluster you can watch elect leaders, stop and start, and write to. It is a
-React and TypeScript page on a small Go API, with the history in Postgres, built
-with Claude Code under Martin Muskov's direction. See
-[dashboard/README.md](dashboard/README.md).
-
-## Status
-
-All seven milestones of the plan in [docs/DESIGN.md](docs/DESIGN.md) §8 are
-done — a runnable cluster with its correctness checked, not just asserted:
-
-- **M1 — the pure Raft core** (`internal/raft`): leader election and log
-  replication as a deterministic state machine with no I/O, no clock, no
-  goroutines — driven entirely by `Step(message)` and `Tick()`. Enforces
-  Raft's three safety rules: the log-matching consistency check on append,
-  the up-to-date restriction on granting votes, and current-term-only
-  commitment (the Figure-8 guard).
-- **M2 — deterministic network simulator** (`internal/testsim`): a seeded,
-  single-goroutine virtual-clock cluster with message drop/duplicate/delay
-  and partition/heal, so a run is exactly reproducible from its seed.
-- **M3 — durable storage** (`internal/storage`): a length-prefixed,
-  CRC32-checked, fsynced log for term/vote/entries, same record shape and
-  torn-tail recovery discipline as [strata](https://github.com/martin-k-m/strata)'s
-  write-ahead log. A crash-fuzz test truncates the file at every byte offset
-  and checks recovery always yields a clean prefix, never corruption.
-- **M4 — real transport and a runnable binary** (`internal/transport`,
-  `internal/server`, `cmd/quorum`): `net/rpc` + gob between nodes, a single
-  event-loop goroutine owning each node end to end, and a CLI — `quorum serve`
-  runs a node, `quorum put`/`get`/`delete` talk to a live cluster. Only the
-  leader accepts either; a follower rejects the call and names the current
-  leader, and the CLI prints that hint rather than following it, so retrying
-  against the named node is the client's job. Verified against a real 3-node
-  cluster, including killing the leader mid-session and watching a new one
-  take over.
-- **M5 — fault injection on the real network** (`internal/transport`):
-  `Block`/`Unblock` (two-way partitions) and a probabilistic drop rate,
-  applied to the actual TCP path rather than a simulation — proving the wire
-  path doesn't undo what M2 already proved about the protocol.
-- **M6 — the linearizability checker** (`internal/checker`): given a
-  recorded history of concurrent client operations, decides whether it could
-  have come from a single sequential key-value store, via a Wing–Gong-style
-  backtracking search over each key's independent sub-history (the design's
-  guarantee is single-key linearizability — no multi-key transactions, see
-  §7). Run against a live 3-node cluster under concurrent clients, with node 1
-  cut off from the other two mid-run:
-
-  > 25 fault-injected schedules checked, 3,000 total operations, 0
-  > linearizability violations found.
-
-  (`go test ./internal/server/ -run TestLinearizabilityAcrossFaultInjectedSchedules -v`;
-  skipped under `-short`, since it's a multi-second chaos run, not a unit test.)
-
-  This is the milestone that earned its keep: building and running the
-  checker surfaced three real, distinct bugs before that number was honest.
-  In order —
-
-  1. **A checker bug.** Two operations whose timestamps landed on the exact
-     same instant (routine on a clock of finite resolution) were treated as
-     mutually blocking each other's ordering — a false deadlock that made a
-     real linearization unreachable. Fixed by treating tied instants as
-     concurrent.
-  2. **A real system bug**, once the checker itself could be trusted: with
-     the partition window widened past what an election needs, the checker
-     correctly found genuine violations. `Server.Get` was a plain local
-     read (`fsm.FSM.Get`) — a node that lost contact with the majority but
-     hadn't yet been told to step down would keep answering reads from data
-     already stale relative to what the real majority had gone on to
-     commit. Closed by adding a linearizable read barrier to `Server.Get`:
-     a read now commits a no-op entry through the normal replication path
-     and only answers once *that* entry has applied, so an isolated node's
-     read barrier simply never commits rather than answering wrong — the
-     same fail-closed choice §1 already makes for writes under a partition,
-     now applied to reads too.
-  3. **A second, subtler system bug** the fix for #2 exposed: the pending
-     map that resolves a caller's `Propose`/`Get` was keyed only by log
-     index. An isolated former leader's uncommitted tail gets truncated and
-     overwritten once it reconnects — and Raft indices get reused, so the
-     *same* index later holds a completely different entry. The old code
-     would resolve the original caller as if that later, unrelated commit
-     were theirs: a stranded write could report success for data that was
-     actually discarded. Fixed by tagging each pending entry with the term
-     it was proposed in and only resolving as success when the entry that
-     actually lands at that index still carries it.
-
-  All three are exactly the kind of bug a checker like this exists to find —
-  and the third would be very easy to ship undetected in a hand-rolled
-  Raft-KV without one.
-
-- **M7 — dynamic membership by joint consensus** (`internal/raft/config.go`):
-  the voting configuration is a value the cluster agrees on, living in the
-  replicated log as a configuration entry, so a node derives its membership
-  from its own log rather than from a field somebody sets. While a change is in
-  flight every decision needs a majority of the old configuration *and* of the
-  new one, so the two can never act independently and an arbitrary change
-  ({1,2,3} straight to {3,4,5}) is no harder than adding one node. A removed
-  node's vote request is ignored outright rather than rejected, so it cannot
-  disrupt the cluster by campaigning at ever-rising terms. Covered by tests in
-  the simulator, on the real transport, and under the linearizability checker
-  with membership churn concurrent with a partition
-  (`TestLinearizabilityAcrossMembershipChanges`).
-
-  Swapping in `strata` as the storage backend was the other half of M7 as
-  originally sketched and was **dropped on purpose**; §10.4 of the design doc
-  records the reasoning.
-
-### What is measured, and what is known broken
-
-- **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** — throughput, latency
-  (median and p99), election-time distribution over 25 trials, and
-  partition-heal behaviour, with the environment and exact commands recorded.
-  Regenerate every number with [`bench/run.sh`](bench) or `bench\run.ps1`.
-  The headline: the write path is `fsync`-bound, with a CPU profile putting 82%
-  of all samples inside a single `fsync`. Throughput used to be flat at
-  ~500-600 writes/s regardless of client concurrency because there was one
-  `fsync` per log entry; batching proposals into one sync takes 3 nodes from
-  **728 writes/s at 1 client to 7,623 at 64**, with p50 latency falling rather
-  than rising.
-- **[docs/BUGS.md](docs/BUGS.md)** — the eight real defects found so far, what
-  caught each, and the regression test that pins it.
-- **[docs/DECISIONS.md](docs/DECISIONS.md)** — the choices that had a real
-  alternative, including how log compaction, proposal batching and leadership
-  transfer are shaped and the remaining known gaps: no lease read path and no
-  pipelining of replication.
-
-### What "linearizable" and "durable" mean here, concretely
-
-Both words are load-bearing claims, so each links to the thing that
-demonstrates it rather than asserting it:
-
-| Claim | Demonstrated by |
-|---|---|
-| Writes are linearizable | `TestLinearizabilityAcrossFaultInjectedSchedules` — 25 fault-injected schedules, checked by `internal/checker` |
-| Reads are linearizable | The read barrier in `Server.Get`; the plain local read it replaced is [BUGS.md §2](docs/BUGS.md) |
-| Holds under randomized faults | `TestLinearizabilitySoak` — randomized partitions, a lossy network, and crash-restart mid-write on 3- and 5-node clusters (`-quorum.soak`) |
-| Holds across membership changes | `TestLinearizabilityAcrossMembershipChanges` |
-| A minority cannot commit | `TestPartitionMinorityCannotCommitOverRealNetwork` |
-| The log is crash-safe | `TestCrashMidWriteRecoversTheValidPrefix` — truncates the log at every byte offset and checks recovery yields a clean prefix |
-| Applied state survives restart | `TestRestartRecoversAppliedState` |
-
-Two limits on the word "durable" worth stating plainly. An entry is fsynced
-before it is acknowledged, and the log **is** compacted, but **compaction is
-off by default**: `SnapshotThreshold` is zero unless the caller sets it, and a
-node left at the default grows its log without bound and pays a restart time
-that grows with every write ever performed. Turned on, that is a 5,889,055-byte
-log against 53,862 bytes of snapshot plus tail, and a 97 ms replay against 10 ms
-(see [BENCHMARKS.md](docs/BENCHMARKS.md#log-compaction) and
-[DECISIONS.md](docs/DECISIONS.md) §2). And the linearizability evidence is a
-large number of checked randomized histories, not a proof: it means no
-violation has been found, not that none exists.
-
-All tests pass under `go test -race ./...`, repeatedly.
-
-## Run a cluster
-
-No third-party dependencies, so building is just Go:
-
-```sh
-go build ./cmd/quorum
-```
-
-Start three nodes, each with its own data directory. Every node is given the
-same peer list, and its own id out of it:
-
-```sh
-PEERS=1=localhost:9001,2=localhost:9002,3=localhost:9003
-./quorum serve -id 1 -peers $PEERS -data ./data1 &
-./quorum serve -id 2 -peers $PEERS -data ./data2 &
-./quorum serve -id 3 -peers $PEERS -data ./data3 &
-```
-
-Then read and write. Only the leader accepts a `put`, `get` or `delete`; a
-follower rejects the call and names the leader, and you retry against that
-node:
-
-```sh
 $ ./quorum put -addr localhost:9001 -key hello -value world
 quorum: not the leader; current leader is node 3
 $ ./quorum put -addr localhost:9003 -key hello -value world
@@ -292,31 +56,157 @@ $ ./quorum get -addr localhost:9003 -key hello
 quorum: key not found
 ```
 
-A `get` is not a local read: it commits a barrier entry through the log first,
-so it costs a replication round trip and returns an error rather than a stale
-value if the node has lost its majority.
+To take a leader out of service without waiting for an election timeout, hand leadership to another voter:
 
-To take the leader out of service without waiting on an election timeout, hand
-leadership to another voter first. The leader catches the target up and then
-tells it to start an election it is guaranteed to win, so the cluster changes
-leader in one term with no leaderless window:
-
-```sh
+```
 $ ./quorum transfer -addr localhost:9003 -to 1
 ok: transferring leadership to node 1
-$ ./quorum members -addr localhost:9001
-voters: [1 2 3]
-this node: leader, leader: 1
 ```
 
-The peer protocol is `net/rpc` over plain TCP, with no authentication and no
-TLS. Run a cluster only on a network you control; see
-[SECURITY.md](SECURITY.md).
+The command returns when the request is accepted. The new leader takes over after one round of votes. `./quorum members -addr localhost:9001` shows the voters and who leads.
+
+## How it works
+
+```mermaid
+flowchart LR
+    CLI["quorum put / get / delete"] -->|net/rpc| LOOP
+
+    subgraph NODE["One node"]
+        LOOP["internal/server<br/>one event loop goroutine"]
+        RAFT["internal/raft<br/>pure state machine<br/>Step and Tick"]
+        DISK[("internal/storage<br/>CRC32 and fsync")]
+        MAP["internal/fsm<br/>key-value map"]
+        NET["internal/transport"]
+        LOOP -->|messages and ticks| RAFT
+        LOOP -->|persist first| DISK
+        LOOP -->|apply committed entries| MAP
+        LOOP -->|then send| NET
+    end
+
+    NET <-->|net/rpc over TCP| PEERS["Other nodes"]
+```
+
+The Raft core has no I/O, no clock and no goroutines. It takes a message or a tick and changes its own state. The server around it writes that change to disk and only then sends the messages it produced. This split is what lets a seeded simulator drive the same core with dropped, duplicated and delayed messages.
+
+A write goes like this:
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant L as Leader
+    participant F as Followers
+    C->>L: put key value
+    L->>L: append to log, fsync
+    L->>F: AppendEntries
+    F->>F: append to log, fsync
+    F-->>L: acknowledge
+    L->>L: a majority has it, so commit and apply
+    L-->>C: ok
+```
+
+A `get` takes the same path. The leader commits an empty entry first and only then reads its map. A leader that has been cut off from the majority can never commit that entry, so it gives no answer rather than a stale one. The price is one replication round trip per read.
+
+| Package | What it does |
+|---|---|
+| [`internal/raft`](internal/raft) | Leader election, log replication, membership changes, leadership transfer |
+| [`internal/server`](internal/server) | One event loop per node. Batches waiting writes into one `fsync`. Read barrier |
+| [`internal/storage`](internal/storage) | Length-prefixed, CRC32-checked, fsynced log and snapshots |
+| [`internal/transport`](internal/transport) | `net/rpc` between nodes, with switches to block peers and drop messages |
+| [`internal/fsm`](internal/fsm) | The map that committed entries are applied to |
+| [`internal/testsim`](internal/testsim) | Seeded, virtual-clock cluster simulator |
+| [`internal/checker`](internal/checker) | Linearizability checker |
+| [`cmd/quorum`](cmd/quorum) | The command line |
+| [`dashboard`](dashboard) | Separate Go module and web page. No Raft code changed for it |
+
+Also in the store: membership changes by joint consensus, new nodes that can join as learners first, leadership transfer, and log compaction (off by default).
+
+The design and the choices with a real alternative are in [docs/DESIGN.md](docs/DESIGN.md) and [docs/DECISIONS.md](docs/DECISIONS.md).
+
+## How it was tested
+
+"Linearizable" means the answers could have come from one copy of the data, handling one request at a time, in an order that respects real time. `internal/checker` records what concurrent clients saw and searches for such an order.
+
+| Test | Result | When it runs |
+|---|---|---|
+| `go test ./... -race` | 108 top-level tests pass, 0 fail. 5 more need a flag and were skipped | Every pull request and push to main |
+| 3 nodes, one cut off mid-run | 25 schedules, 3,000 operations, 0 violations | Every pull request and push to main |
+| Membership changes during a partition | 15 schedules, 2,401 operations, 0 violations | Every pull request and push to main |
+| Log compaction on | 10 schedules, 1,200 operations, 0 violations | Every pull request and push to main |
+| Soak: 3 and 5 nodes, random partitions, lossy network, crash and restart | 200 schedules, 48,150 operations, 0 violations | Nightly. Figures from 22 December 2026 |
+| Crash while a membership change is in flight | 40 schedules, 6,400 operations, 0 violations | Nightly. Figures from 22 December 2026 |
+| Torn log | The log is cut at every byte offset. Recovery always gives a clean prefix | Every pull request and push to main |
+| Dashboard | 24 Go tests (with Postgres) and 16 web tests pass | Every pull request and push to main |
+
+The first four rows were measured on Linux at commit `9f7732d`. In the runs inspected, the node cut off in the 3-node test was a follower, so that test does not cover leader failure. The soak crashes nodes at random, leaders included.
+
+The nightly workflow is not always green. It failed on 5 of its last 40 runs up to 22 December 2026. The latest was a test in the repeated suite that assumed the leader would not change. It was fixed the same day. See [docs/BUGS.md](docs/BUGS.md).
+
+CI also runs `gofmt`, `go vet`, a build and a command line smoke test.
+
+The checker was later extracted into [lincheck](https://github.com/martin-k-m/lincheck), which runs the same kind of search against etcd, Consul and Redis.
+
+### The hard part
+
+The hard part was making "linearizable" something a test can fail. Building the checker turned up three bugs, one in the checker and two in the store.
+
+1. **The checker.** Two operations with the same timestamp each looked like they had to go first. The search then found no valid order where one existed.
+2. **Stale reads.** A leader cut off from the majority kept answering reads from old data. Reads now commit a barrier entry first.
+3. **A lost write reported as success.** Waiting callers were keyed only by log index, and Raft reuses indices. Each waiting call now remembers its term too.
+
+[docs/BUGS.md](docs/BUGS.md) has eight write-ups with the cause, how each was caught and the test that pins it. Bugs 2 and 3 are the serious store bugs. The rest are mostly mistakes in the checker, the test harnesses and the tests, which matter because they decide what a green run means.
+
+<details>
+<summary>The seven milestones, all done</summary>
+
+| Milestone | What was built |
+|---|---|
+| M1 | The pure Raft core: election, replication and the three safety rules, including current-term-only commitment |
+| M2 | A seeded network simulator with drop, duplicate, delay, partition and heal |
+| M3 | A durable log with torn-tail recovery, the same record shape as [strata](https://github.com/martin-k-m/strata)'s write-ahead log |
+| M4 | Real TCP transport and the `quorum` binary |
+| M5 | Fault injection on the real network path |
+| M6 | The linearizability checker, and the read barrier it forced |
+| M7 | Membership changes by joint consensus |
+
+The plan is in [docs/DESIGN.md](docs/DESIGN.md) section 8. Using `strata` as the storage engine was dropped on purpose; section 10.4 says why.
+
+</details>
+
+## Performance
+
+The write path is limited by `fsync`: a CPU profile of the write path without batching puts 82% of samples in that one call. Batching the waiting writes into a single sync gave this on 3 nodes:
+
+| Concurrent clients | Writes per second | Median latency |
+|---:|---:|---:|
+| 1 | 728 | 1.31 ms |
+| 4 | 1,006 | 3.84 ms |
+| 16 | 2,892 | 5.17 ms |
+| 64 | 7,623 | 6.86 ms |
+
+At 64 clients, the same harness without batching did 849 writes per second at a median of 73 ms.
+
+These were measured with all nodes in one process on one Windows machine, over loopback, so there is no real network delay. They use a 10 ms tick; `quorum serve` defaults to 100 ms, so elections take about 1 to 2 seconds there. Method and full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Run them with [`bench/run.sh`](bench) or `bench\run.ps1`.
+
+## Limits
+
+- Single-key operations only. No transactions and no sharding: one Raft group, one keyspace.
+- Every `get` costs a replication round trip and a log entry. There is no lease read and no follower read.
+- Replication is not pipelined.
+- The peer protocol is `net/rpc` over plain TCP with no TLS and no authentication. Run it only on a network you control. See [SECURITY.md](SECURITY.md).
+- A request sent to a leader that has lost its majority waits until the majority returns or the node stops. The command line does not set a timeout.
+- The command line does not follow the leader hint. You retry.
+- No pre-vote and no check-quorum. A cut-off leader keeps calling itself leader, though its writes do not commit.
+- Log compaction is off by default and `quorum serve` has no flag to turn it on, so its log grows without bound and a restart replays all of it. The library setting is `SnapshotThreshold`.
+- The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
+- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/quorum/releases/tag/v0.1.0). Since then `main` has gained the dashboard, test fixes and README changes. The store's non-test code is unchanged.
+
+## Related
+
+[strata](https://github.com/martin-k-m/strata) is a storage engine that keeps data correct on one machine. quorum is about making a cluster agree.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). The most useful bug report is a failing
-seed from the linearizability checker.
+See [CONTRIBUTING.md](CONTRIBUTING.md). The most useful bug report is a failing seed from the linearizability checker.
 
 ## License
 
