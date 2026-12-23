@@ -1,21 +1,27 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/martin-k-m/quorum/main/assets/quorum-mark-dark.png">
-    <img src="https://raw.githubusercontent.com/martin-k-m/quorum/main/assets/quorum-mark.png" width="96" alt="quorum logo">
-  </picture>
-</p>
-
 # mkm-raft
 
-**quorum is a key-value store in Go that replicates every write across a cluster with the Raft consensus algorithm, written from the protocol up.**
+**mkm-raft is a key-value store in Go that replicates every write across a cluster with the Raft consensus algorithm, written from the protocol up.** It runs on 3 or 5 nodes and offers `get`, `put` and `delete`, linearizable on single keys.
 
-[![CI](https://github.com/martin-k-m/quorum/actions/workflows/ci.yml/badge.svg)](https://github.com/martin-k-m/quorum/actions/workflows/ci.yml)
+The project used to be named quorum. The command, the Go module and the dashboard page still use that name.
 
-![The cluster dashboard: node 3 is stopped, node 2 leads term 2, and a write has committed on the two remaining nodes](docs/img/dashboard.png)
+[![CI](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml/badge.svg)](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml)
+
+**Measured:** 200 randomized schedules with partitions, a lossy network and crash restarts, 48,150 operations, 0 violations (nightly soak, figures from 22 December 2026). [All results](#how-it-was-tested).
+
+<img src="docs/img/dashboard.png" width="640" alt="The cluster dashboard: node 3 is stopped, node 2 leads term 2, and a write has committed on the two remaining nodes">
 
 *The dashboard after stopping the leader. The other two nodes elected a new one, and the next write still committed.*
 
-It runs on 3 or 5 nodes and offers `get`, `put` and `delete`, linearizable on single keys. With a majority of nodes reachable it serves reads and writes. With only a minority it commits no writes and answers no reads, so the copies cannot drift apart. The store has no third-party dependencies.
+## Run it
+
+You need Docker.
+
+```sh
+git clone https://github.com/martin-k-m/mkm-raft && cd mkm-raft
+docker compose up --build   # then open http://localhost:8080
+```
+
+Claude Code helped build this project.
 
 ## Also here
 
@@ -23,15 +29,9 @@ It runs on 3 or 5 nodes and offers `get`, `put` and `delete`, linearizable on si
 
 ## Quick start
 
-### See it in the browser
+### The dashboard
 
-You need Docker.
-
-```sh
-docker compose up --build
-```
-
-Open <http://localhost:8080>. It is a three-node cluster you can write to, and whose nodes you can stop and start while you watch the elections. The page is React and TypeScript on a small Go API, with the history in Postgres. The dashboard was built with Claude Code under Martin Muskov's direction. Details: [dashboard/README.md](dashboard/README.md).
+The `docker compose` command above starts a three-node cluster you can write to, and whose nodes you can stop and start while you watch the elections. The page is React and TypeScript on a small Go API, with the history in Postgres. The dashboard was built with Claude Code under Martin Muskov's direction. Details: [dashboard/README.md](dashboard/README.md).
 
 ### Use it from the command line
 
@@ -70,6 +70,8 @@ ok: transferring leadership to node 1
 The command returns when the request is accepted. The new leader takes over after one round of votes. `./quorum members -addr localhost:9001` shows the voters and who leads.
 
 ## How it works
+
+With a majority of nodes reachable it serves reads and writes. With only a minority it commits no writes and answers no reads, so the copies cannot drift apart. The store has no third-party dependencies.
 
 ```mermaid
 flowchart LR
@@ -147,7 +149,7 @@ The nightly workflow is not always green. It failed on 5 of its last 40 runs up 
 
 CI also runs `gofmt`, `go vet`, a build and a command line smoke test.
 
-The checker was later extracted into [lincheck](https://github.com/martin-k-m/lincheck), which runs the same kind of search against etcd, Consul and Redis.
+The checker was later extracted into [lincheck](lincheck/), which runs the same kind of search against etcd, Consul and Redis.
 
 ### The hard part
 
@@ -202,11 +204,11 @@ These were measured with all nodes in one process on one Windows machine, over l
 - No pre-vote and no check-quorum. A cut-off leader keeps calling itself leader, though its writes do not commit.
 - Log compaction is off by default and `quorum serve` has no flag to turn it on, so its log grows without bound and a restart replays all of it. The library setting is `SnapshotThreshold`.
 - The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
-- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/quorum/releases/tag/v0.1.0). Since then `main` has gained the dashboard, test fixes and README changes. The store's non-test code is unchanged.
+- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard, test fixes and README changes. The store's non-test code is unchanged.
 
 ## Related
 
-[strata](https://github.com/martin-k-m/strata) is a storage engine that keeps data correct on one machine. quorum is about making a cluster agree.
+[strata](https://github.com/martin-k-m/strata) is a storage engine that keeps data correct on one machine. mkm-raft is about making a cluster agree.
 
 ## Contributing
 
