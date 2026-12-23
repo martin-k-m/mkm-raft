@@ -12,10 +12,10 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
-- Six bugs in the snapshot, recovery and membership paths, found with a new
-  crash simulator: a follower could claim, and even commit, entries it had never
+- Six bugs in the snapshot, recovery and membership paths, found while building
+  a new crash simulator: a follower could claim, and even commit, entries it had never
   checked; a power cut during a snapshot install could leave a broken log; some
-  requests were never answered; two membership changes could leave the cluster
+  requests were never answered; two membership bugs could leave the cluster
   unable to elect anyone; and a new log file's name was not synced. See
   [docs/BUGS.md](docs/BUGS.md) §9 to §14.
 

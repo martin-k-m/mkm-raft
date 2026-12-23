@@ -3,11 +3,12 @@
 Real defects found in `quorum`, in the order I found them. Every entry names
 the mechanism, not the category, and names the thing that caught it.
 
-The pattern worth noticing: four of the eight were caught by the
-linearizability checker, and four of the eight were bugs in the testing
-apparatus itself rather than in the store. The eighth is open, and which of
-those two it belongs to is exactly what is not yet known. None of them were caught by reading the code, and I had read
-all of it.
+The pattern worth noticing in §1 to §8: four were caught by the
+linearizability checker, and four were bugs in the testing apparatus itself
+rather than in the store. None of those eight were caught by reading the code,
+and I had read all of it. §9 to §14 came later, with the crash simulator
+described in [EXPLAIN.md](../EXPLAIN.md). §9 was first spotted by reading the
+snapshot code.
 
 **A note on commit hashes.** `quorum` is committed one milestone at a time,
 so a bug found while building a milestone and fixed before that milestone
@@ -16,7 +17,7 @@ milestone commit. Where that is the case I say so and point at the earlier
 commit where the defective code is still visible, so the claim is checkable
 rather than something you have to take from the commit message. Bugs 4 through 7
 have their own commits, because each was found after the code it broke had
-already shipped. Bug 8 has no fix commit yet, because it has no fix.
+already shipped.
 
 ---
 
@@ -651,8 +652,9 @@ happen there.
 
 ## What has not been found
 
-After the §5 fix, the randomized soak has not produced a linearizability
-violation in the store itself:
+After the §5 fix, the randomized soak did not produce a linearizability
+violation in the store itself. §9 is one it missed: the crash simulator reached
+it. The soak runs recorded at the time:
 
 ```
 200 randomized schedules (seeds 70000-70199, alternating 3 and 5 nodes),
@@ -684,12 +686,12 @@ That is a weaker statement than it may look, and it is worth saying plainly: it
 means no violation has been found, not that none exists. Every bug on this page
 was invisible until the specific fault that exposed it was added to a harness,
 and the §5 entry is a reminder that a clean result can also mean the harness
-stopped asking the right question. The faults `quorum` injects are still a short
-list: there is no clock skew, no disk-level fault injection beyond the crash-fuzz
-in `internal/storage`, no message reordering or duplication on the real transport
-(the deterministic simulator does both; the real transport does not), and no
-membership change inside the soak — membership churn is exercised separately by
-`TestLinearizabilityAcrossMembershipChanges`, not combined with crash-restart.
+stopped asking the right question. The soak itself injects no clock skew and no
+disk faults, does not reorder or duplicate messages, and has no membership
+change inside it. Membership churn is exercised separately by
+`TestLinearizabilityAcrossMembershipChanges`. The crash simulator (§9 to §14)
+covers lost unsynced writes, reordered and duplicated messages and membership
+changes with power cuts, against a model disk and a fake network.
 
 The most likely place for the next real bug, given where the existing four sit,
 is the interaction between a membership change and a crash-restart of a node
@@ -730,6 +732,5 @@ soak does not" rather than passing. That assertion was checked by disabling the
 joint detection and watching the test go red, because a harness that cannot fail
 is the thing §5 on this page is about.
 
-The remaining gaps are unchanged: no clock skew, no disk-level fault injection
-beyond the crash-fuzz in `internal/storage`, and no message reordering or
-duplication on the real transport.
+Still not covered by any harness here: clock skew, a failing `fsync`, a full
+disk, bit rot, and reordering on the real transport.

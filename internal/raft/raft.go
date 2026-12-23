@@ -387,10 +387,10 @@ func (n *Node) becomeLeader() {
 
 // campaign starts an election for the next term and solicits votes.
 func (n *Node) campaign() {
-	// A node that is not a voter in its own current configuration must not
-	// campaign: it cannot win (nobody counts its vote) and every attempt is
-	// pure disruption. This covers the removed server that *has* learned of
-	// its removal; Step's MsgVote filter covers the one that has not.
+	// A node that is not a voter in its own current configuration does not
+	// campaign once that has committed (see mayCampaign): every attempt would be
+	// pure disruption. This covers the removed server that *has* learned of its
+	// removal; Step's MsgVote filter covers most of those that have not.
 	if !n.mayCampaign() {
 		n.resetElectionTimeout()
 		return

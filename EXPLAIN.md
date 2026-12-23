@@ -74,7 +74,9 @@ checker accepts either.
 
 `tools/planted_bugs.py` puts bugs back one at a time, in a copy of the
 repository, and runs the simulator on each. A bug the simulator does not report
-would mean a clean run says nothing about that kind of mistake.
+would mean a clean run says nothing about that kind of mistake. One of them, an
+old AppendEntries from below the snapshot, is not reached by the random
+schedules. Only a unit test catches it (`internal/raft/repair_test.go`).
 
 `sim_steps_test.go` is the other half. It does not rely on luck: it repeats one
 scripted install ten times, cutting power at each of the ten operations above.
@@ -99,4 +101,6 @@ simulator also checks each claim at the moment it is made.
 - The simulator replaces the network layer (`internal/transport`) and the event
   loop's `select`. The tests that use real sockets cover those.
 - A snapshot travels in one message. Large state would need it in pieces.
+- The real disk code ignores an error from fsyncing a directory, because
+  Windows cannot do it. The simulator's disk never returns one.
 - Many random runs are evidence, not a proof.
