@@ -3,8 +3,9 @@
 
 Runs TestMeasureCompactionSweep, which writes to a single node with and without
 snapshots and then times loading it back from disk, saves the numbers to
-bench/compaction.csv and draws docs/img/compaction.svg from that file. The write
-counts end halfway between two snapshots, so the compacted log is half full.
+bench/compaction.csv and draws docs/img/compaction.svg from that file. How full the
+compacted log is at the end depends on where the last snapshot fell, so its size
+varies from run to run.
 
     python3 bench/compaction.py          # measure, then draw
     python3 bench/compaction.py --draw   # redraw from the saved numbers

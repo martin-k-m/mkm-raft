@@ -63,7 +63,7 @@ After every event:
 At the end of a run all faults heal, and then:
 
 - The cluster must agree again (nothing is stuck).
-- Every key is read back, and the whole client history must be
+- Every key is read back, each within 1,500 ticks, and the whole client history must be
   **linearizable**: explainable by one copy of the data handling one request at
   a time.
 

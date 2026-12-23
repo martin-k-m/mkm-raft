@@ -185,7 +185,7 @@ With compaction on, a node writes its key-value map to a snapshot every N applie
 
 ![Disk use and restart load time with and without compaction](docs/img/compaction.svg)
 
-After 50,000 writes of 256 bytes over 200 keys, one node held 14.7 MB without compaction and 300 KB with a snapshot every 1,000 entries. Loading it back from disk took 44 ms against 0.7 ms. This is one node on Linux (WSL2) and load time only, without the election that follows a restart. The 100,000 point in the figure falls just after a snapshot, so it shows the best case. `python3 bench/compaction.py` measures again.
+After 50,500 writes of 256 bytes over 200 keys, one node held 14.9 MB without compaction and 124 KB with a snapshot every 1,000 entries. Loading it back from disk took 42 ms against 0.2 ms. The compacted size depends on how far past the last snapshot the run stops: across the four points in the figure it was between 75 KB and 300 KB. This is one node on Linux (WSL2), measured on 23 December 2026, and load time only, without the election that follows a restart. `python3 bench/compaction.py` measures again.
 
 Both steps delete history, so they are tested with a simulator that runs the real server, storage and Raft code on a fake clock, network and disk. It loses power between disk operations, including at each of the ten steps of installing a snapshot. Building it turned up six bugs that the earlier tests had passed, among them a leader counting a follower that did not hold the entry ([docs/BUGS.md](docs/BUGS.md) §9 to §14). [EXPLAIN.md](EXPLAIN.md) says how it works. The simulator and these fixes were built with Claude Code.
 
@@ -220,6 +220,7 @@ These were measured with all nodes in one process on one Windows machine, over l
 - No pre-vote and no check-quorum. A cut-off leader keeps calling itself leader, though its writes do not commit.
 - Log compaction is off by default. Without `-snapshot-threshold`, the log grows without bound and a restart replays all of it.
 - A snapshot travels to a follower in one message.
+- A node removed from the cluster that misses the news keeps starting elections. The others ignore it, but during the change itself it can depose the leader and stall requests for a while.
 - The crash simulator's disk is a model of what POSIX promises. It does not model a failing `fsync`, a full disk or bit rot, and it replaces the network layer.
 - The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
 - This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §14, which v0.1.0 does not have.

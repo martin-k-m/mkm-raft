@@ -620,6 +620,9 @@ until the node stopped.
 
 **Fix:** both are now told the outcome is unknown.
 
+Put back, the crash simulator reports the skipped request in 391 of 5,000
+schedules and the overwritten one in 2. Counts are from `tools/planted_bugs.py --seeds 5000`, 23 December 2026.
+
 ## 12. A removed node with the longest log would not campaign
 
 A node applies a configuration when the entry is appended. So a node being
@@ -631,6 +634,8 @@ shorter log. Nothing could be elected again.
 **Fix:** it may campaign until the removal commits, and the leader tells it when
 it has.
 
+Put back, the crash simulator reports it in 16 of 5,000 schedules.
+
 ## 13. A newer candidate was ignored by a node with an old configuration
 
 Vote requests from non-voters were dropped, so that a removed node cannot disturb
@@ -641,6 +646,8 @@ nothing could be elected again.
 **Fix:** a request from a non-voter is answered when the candidate's log is newer
 than our own.
 
+Put back, the crash simulator reports it in 10 of 5,000 schedules.
+
 ## 14. A new log file's name was not made durable
 
 The log was created and fsynced, but its directory never was. POSIX allows a
@@ -649,6 +656,8 @@ its default mode usually commits the name with the first fsync, so this may not
 happen there.
 
 **Fix:** fsync the directory when the log is opened.
+
+Put back, the crash simulator reports it in 2,135 of 5,000 schedules.
 
 ## What has not been found
 

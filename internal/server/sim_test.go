@@ -732,7 +732,10 @@ func (w *sim) runSchedule() {
 	// Read every key back through the leader: a lost write shows up here.
 	for k := 0; k < simKeys && leader != nil; k++ {
 		c := w.submit(leader, simClients+1, checker.Op{Key: fmt.Sprintf("k%d", k), Type: checker.OpGet})
-		for i := 0; i < 100 && !c.done; i++ {
+		// As long as the cluster was given to converge. Without pre-vote a
+		// node being removed can still depose the leader just after it
+		// settled, and the elections that follow take a while.
+		for i := 0; i < simHealTicks && !c.done; i++ {
 			w.step()
 			w.poll()
 		}
