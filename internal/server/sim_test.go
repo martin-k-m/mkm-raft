@@ -67,6 +67,7 @@ type simCall struct {
 	deadline int
 	gaveUp   bool
 	done     bool
+	ok       bool // a read that returned a value, recorded in the history
 }
 
 type appliedEntry struct {
@@ -497,6 +498,7 @@ func (w *sim) poll() {
 			c.done = true
 			if r.err == nil && !c.gaveUp {
 				c.op.ResultFound, c.op.ResultValue = r.found, r.value
+				c.ok = true
 				w.record(c, false)
 			}
 		default:
@@ -729,25 +731,19 @@ func (w *sim) runSchedule() {
 		return
 	}
 
-	// Read every key back through the leader: a lost write shows up here.
-	for k := 0; k < simKeys && leader != nil; k++ {
-		c := w.submit(leader, simClients+1, checker.Op{Key: fmt.Sprintf("k%d", k), Type: checker.OpGet})
-		// As long as the cluster was given to converge. Without pre-vote a
-		// node being removed can still depose the leader just after it
-		// settled, and the elections that follow take a while.
-		for i := 0; i < simHealTicks && !c.done; i++ {
-			w.step()
-			w.poll()
-		}
-		if !c.done {
-			w.fail("a read on a healed cluster was never answered")
+	// Read every key back: a lost write shows up here.
+	for k := 0; k < simKeys; k++ {
+		if !w.finalRead(fmt.Sprintf("k%d", k)) {
+			w.fail("no read of key k%d succeeded on a healed cluster", k)
 		}
 	}
-	for _, c := range w.calls {
-		n := w.nodes[c.node]
-		if !c.done && n.srv != nil && n.boots == c.boot && slices.Contains(leader.srv.node.Config().Voters, c.node) {
-			w.fail("a request to node %d, which stayed up, was never answered", c.node)
-		}
+	// Requests still waiting get the same budget to be answered.
+	for i := 0; i < simHealTicks && w.stuck() != nil; i++ {
+		w.step()
+		w.poll()
+	}
+	if c := w.stuck(); c != nil {
+		w.fail("a request to node %d, which stayed up, was never answered", c.node)
 	}
 	// A write still unanswered may have taken effect. Leaving it out of the
 	// history would make a later read of its value look impossible.
@@ -761,6 +757,57 @@ func (w *sim) runSchedule() {
 			w.fail("not linearizable: key %q over %d operations", res.Key, res.OpCount)
 		}
 	}
+}
+
+// leader returns the node that leads the highest term, if any.
+func (w *sim) leader() *simNode {
+	var best *simNode
+	for _, n := range w.up() {
+		if n.srv.node.Role() == raft.Leader && (best == nil || n.srv.node.Term() > best.srv.node.Term()) {
+			best = n
+		}
+	}
+	return best
+}
+
+// finalRead asks the current leader for key until one read returns a value or
+// says the key is absent. A leader can still change after the cluster settled
+// (there is no pre-vote), so an error or a slow answer means asking again.
+func (w *sim) finalRead(key string) bool {
+	for end := w.tick + simHealTicks; w.tick < end; {
+		n := w.leader()
+		if n == nil {
+			w.step()
+			w.poll()
+			continue
+		}
+		c := w.submit(n, simClients+1, checker.Op{Key: key, Type: checker.OpGet})
+		c.deadline = w.tick + 100
+		for !c.done && !c.gaveUp {
+			w.step()
+			w.poll()
+		}
+		if c.ok {
+			return true
+		}
+	}
+	return false
+}
+
+// stuck returns a request that a voter which never restarted has not answered.
+func (w *sim) stuck() *simCall {
+	l := w.leader()
+	if l == nil {
+		return nil
+	}
+	voters := l.srv.node.Config().Voters
+	for _, c := range w.calls {
+		n := w.nodes[c.node]
+		if !c.done && n.srv != nil && n.boots == c.boot && slices.Contains(voters, c.node) {
+			return c
+		}
+	}
+	return nil
 }
 
 func runSim(seed int64) *sim {
@@ -856,6 +903,24 @@ func TestSimIsDeterministic(t *testing.T) {
 		a, b := runSim(seed), runSim(seed)
 		if a.trace != b.trace || len(a.history) != len(b.history) {
 			t.Fatalf("seed %d ran differently the second time", seed)
+		}
+	}
+}
+
+// Every schedule ends by reading each key, and the value read has to be in the
+// history the checker sees. A read that only came back with an error proves
+// nothing about lost writes. Seed 156899 once deposed its leader just then.
+func TestSimChecksEveryFinalRead(t *testing.T) {
+	for _, seed := range []int64{156899, 1, 2, 3, 4, 5, 6} {
+		w := runSim(seed)
+		read := map[string]bool{}
+		for _, op := range w.history {
+			if op.Client == simClients+1 && !op.InDoubt {
+				read[op.Key] = true
+			}
+		}
+		if len(w.violations) == 0 && len(read) != simKeys {
+			t.Errorf("seed %d passed with %d of %d final reads checked", seed, len(read), simKeys)
 		}
 	}
 }

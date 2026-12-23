@@ -112,8 +112,8 @@ func TestSimPowerCutAtEveryStepOfASnapshotInstall(t *testing.T) {
 				w.step()
 				w.poll()
 			}
-			if !c.done {
-				t.Fatalf("%s: read of %q was not answered", what, key)
+			if !c.ok {
+				t.Fatalf("%s: read of %q did not succeed", what, key)
 			}
 			found := w.history[len(w.history)-1].ResultFound
 			if found != !strings.HasPrefix(key, "lost") {

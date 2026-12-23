@@ -63,9 +63,13 @@ After every event:
 At the end of a run all faults heal, and then:
 
 - The cluster must agree again (nothing is stuck).
-- Every key is read back, each within 1,500 ticks, and the whole client history must be
-  **linearizable**: explainable by one copy of the data handling one request at
-  a time.
+- Every key is read back from the current leader. A leader can still change at
+  this point (there is no pre-vote), so after an error or a slow answer the read
+  is asked again, until one succeeds or 1,500 ticks pass. The value it returns
+  goes into the history.
+- A request still waiting on a voter that never restarted must be answered.
+- The whole client history must be **linearizable**: explainable by one copy of
+  the data handling one request at a time.
 
 A write with no answer is "in doubt": it may or may not have happened, and the
 checker accepts either.

@@ -616,6 +616,12 @@ func (n *Node) tellRemoved(committedBefore uint64) {
 	}
 	for _, id := range n.configAt(i - 1).All() {
 		if id != n.id && !slices.Contains(n.config.Replicas(), id) {
+			// A leader elected after the node was removed has never tracked
+			// it. Without a starting point the previous index underflows and
+			// the two resend the same rejected message for the whole term.
+			if n.next[id] == 0 {
+				n.next[id] = n.log.lastIndex() + 1
+			}
 			n.sendAppend(id)
 		}
 	}

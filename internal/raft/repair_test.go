@@ -74,3 +74,33 @@ func TestARemovedNodeCampaignsUntilItsRemovalCommits(t *testing.T) {
 		}
 	}
 }
+
+// A leader elected after the final configuration entry was appended has never
+// replicated to the nodes it removed, so it has no next index for them. Telling
+// one of them about the commit must still send a message it can answer.
+func TestANewLeaderTellsARemovedNodeFromARealIndex(t *testing.T) {
+	joint := EncodeConfiguration(Configuration{Voters: []uint64{1, 2}, Outgoing: []uint64{1, 2, 3}})
+	final := EncodeConfiguration(Configuration{Voters: []uint64{1, 2}})
+	n := New(Config{ID: 1, Peers: []uint64{1, 2, 3}, ElectionTick: 10, HeartbeatTick: 1})
+	n.Restore(1, None, []Entry{{Term: 1, Index: 1, Type: EntryConfChange, Data: joint}, {Term: 1, Index: 2, Type: EntryConfChange, Data: final}})
+	n.Step(Message{Type: MsgHup})
+	n.Step(Message{Type: MsgVoteResp, From: 2, Term: n.Term()})
+	if n.Role() != Leader {
+		t.Fatalf("role %v, want leader", n.Role())
+	}
+	n.ReadMessages()
+	n.Step(Message{Type: MsgAppResp, From: 2, Term: n.Term(), Match: n.LastIndex()})
+	told := false
+	for _, m := range n.ReadMessages() {
+		if m.To != 3 {
+			continue
+		}
+		told = true
+		if m.LogIndex > n.LastIndex() {
+			t.Fatalf("append to the removed node starts after index %d; the log ends at %d", m.LogIndex, n.LastIndex())
+		}
+	}
+	if !told {
+		t.Fatal("the removed node was not told the change committed")
+	}
+}
