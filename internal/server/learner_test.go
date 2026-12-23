@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,11 +196,73 @@ func TestALearnerDoesNotDisturbAnElection(t *testing.T) {
 		t.Fatalf("an isolated learner raised its term from %d to %d", termBefore, st.Term)
 	}
 
-	// And the cluster is undisturbed.
-	if leader.Status().Role != raft.Leader {
-		t.Fatalf("the leader lost leadership while a learner was isolated")
+	// And the voters still commit while the learner is cut off. This goes
+	// through whichever voter is leader now, not through the handle the test
+	// opened with: on a loaded machine (the nightly runs -race -count=5) a
+	// voter can time out and win an election during the 2 second wait, and a
+	// write on the old handle then fails with "lost leadership". That is correct
+	// Raft, not a learner disturbing the cluster. The learner's own checks above
+	// (it stayed a follower and its term did not move) are what this test is for.
+	putThroughLeader(t, voting, fsm.EncodePut([]byte("k"), []byte("v")), 10*time.Second)
+}
+
+// The failure the nightly run saw in TestALearnerDoesNotDisturbAnElection, made
+// on purpose. A leader that is cut off keeps believing it leads (there is no
+// CheckQuorum), so a write on it is appended and waits. The other two voters
+// elect a new leader at a higher term. When the cut heals, the old leader steps
+// down and its waiting write is answered "not committed (this node lost
+// leadership ...)". A test that writes through a leader handle it grabbed
+// earlier is therefore asserting that no election happened since.
+func TestAWriteOnALeaderThatIsOutvotedFailsWithLostLeadership(t *testing.T) {
+	servers := cluster(t, 3, 19760)
+	old := awaitLeader(t, servers, 5*time.Second)
+	oldTerm := old.Status().Term
+
+	for _, s := range servers {
+		if s == old {
+			continue
+		}
+		s.Sender().Block(old.cfg.ID)
+		old.Sender().Block(s.cfg.ID)
 	}
-	if ok, _, err := leader.Propose(fsm.EncodePut([]byte("k"), []byte("v"))); err != nil || !ok {
-		t.Fatalf("write while a learner was isolated: ok=%v err=%v", ok, err)
+
+	type result struct {
+		ok  bool
+		err error
 	}
+	done := make(chan result, 1)
+	go func() {
+		ok, _, err := old.Propose(fsm.EncodePut([]byte("k"), []byte("v")))
+		done <- result{ok, err}
+	}()
+
+	// The two other voters elect a new leader at a higher term.
+	var rest []*Server
+	for _, s := range servers {
+		if s != old {
+			rest = append(rest, s)
+		}
+	}
+	awaitStatus(t, rest[0], 10*time.Second, func(s Status) bool { return s.Term > oldTerm },
+		"a higher term among the voters that were cut off from the old leader")
+	awaitLeader(t, rest, 5*time.Second)
+
+	for _, s := range servers {
+		s.Sender().UnblockAll()
+	}
+
+	select {
+	case r := <-done:
+		if r.ok || r.err == nil {
+			t.Fatalf("the outvoted leader's write returned ok=%v err=%v, want a lost-leadership error", r.ok, r.err)
+		}
+		if !strings.Contains(r.err.Error(), "lost leadership") {
+			t.Fatalf("error = %q, want the lost-leadership error the nightly run reported", r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the outvoted leader's write was never answered after the partition healed")
+	}
+
+	// The cluster itself is fine: writing through whoever leads now succeeds.
+	putThroughLeader(t, servers, fsm.EncodePut([]byte("k"), []byte("v2")), 10*time.Second)
 }
