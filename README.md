@@ -6,7 +6,7 @@ The project used to be named quorum. The command, the Go module and the dashboar
 
 [![CI](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml/badge.svg)](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml)
 
-**Measured:** 200 randomized schedules with partitions, a lossy network and crash restarts, 0 violations (nightly soak, run by hand on 23 December 2026). A crash simulator that cuts power between disk writes ran 20,000 schedules and 526,780 power cuts with 0 violations (23 December 2026). [All results](#how-it-was-tested).
+**Measured:** 200 randomized schedules with partitions, a lossy network and crash restarts, 0 violations (nightly soak, run by hand on 23 December 2026). A crash simulator that cuts power between disk writes ran 20,000 schedules and 527,506 power cuts with 0 violations (23 December 2026). [All results](#how-it-was-tested).
 
 <img src="docs/img/dashboard.png" width="640" alt="The cluster dashboard: node 3 is stopped, node 2 leads term 2, and a write has committed on the two remaining nodes">
 
@@ -134,13 +134,13 @@ The design and the choices with a real alternative are in [docs/DESIGN.md](docs/
 
 | Test | Result | When it runs |
 |---|---|---|
-| `go test ./... -race` | 116 top-level tests pass, 0 fail. 6 more need a flag and were skipped | Every pull request and push to main |
-| 3 nodes, one cut off mid-run | 25 schedules, 3,000 operations, 0 violations | Every pull request and push to main |
-| Membership changes during a partition | 15 schedules, 2,400 operations, 0 violations | Every pull request and push to main |
-| Log compaction on | 10 schedules, 1,200 operations, 0 violations | Every pull request and push to main |
-| Soak: 3 and 5 nodes, random partitions, lossy network, crash and restart | 200 schedules, 0 violations. 199 ran together (48,150 operations); one could not open its port and was run again on its own | Nightly. Figures from a run by hand on 23 December 2026 |
+| `go test ./... -race` | 118 top-level tests pass, 0 fail. 6 more need a flag and were skipped | Every pull request and push to main |
+| 3 nodes, one cut off mid-run | 25 schedules, 3,003 operations, 0 violations | Every pull request and push to main |
+| Membership changes during a partition | 15 schedules, 2,410 operations, 0 violations | Every pull request and push to main |
+| Log compaction on | 10 schedules, 1,201 operations, 0 violations | Every pull request and push to main |
+| Soak: 3 and 5 nodes, random partitions, lossy network, crash and restart | 200 schedules, 0 violations. 199 ran together (48,405 operations); one could not open its port and was run again on its own | Nightly. Figures from a run by hand on 23 December 2026 |
 | Crash while a membership change is in flight | 40 schedules, 6,400 operations, 0 violations | Nightly. Figures from a run by hand on 23 December 2026 |
-| [Crash simulator](#snapshots-and-power-cuts): power cuts between disk operations | 20,000 schedules, 526,780 power cuts, 0 violations. A run of 200,000 also had 0 | Every pull request and push to main; 200,000 nightly |
+| [Crash simulator](#snapshots-and-power-cuts): power cuts between disk operations | 20,000 schedules, 527,506 power cuts, 0 violations. A run of 200,000 also had 0 | Every pull request and push to main; 200,000 nightly |
 | Torn log | The log is cut at every byte offset. Recovery always gives a clean prefix | Every pull request and push to main |
 | Dashboard | 24 Go tests (with Postgres) and 16 web tests pass | Every pull request and push to main |
 

@@ -620,7 +620,7 @@ until the node stopped.
 
 **Fix:** both are now told the outcome is unknown.
 
-Put back, the crash simulator reports the skipped request in 391 of 5,000
+Put back, the crash simulator reports the skipped request in 405 of 5,000
 schedules and the overwritten one in 2. Counts are from `tools/planted_bugs.py --seeds 5000`, 23 December 2026.
 
 ## 12. A removed node with the longest log would not campaign
@@ -634,7 +634,7 @@ shorter log. Nothing could be elected again.
 **Fix:** it may campaign until the removal commits, and the leader tells it when
 it has.
 
-Put back, the crash simulator reports it in 16 of 5,000 schedules.
+Put back, the crash simulator reports it in 18 of 5,000 schedules.
 
 ## 13. A newer candidate was ignored by a node with an old configuration
 
@@ -657,7 +657,7 @@ happen there.
 
 **Fix:** fsync the directory when the log is opened.
 
-Put back, the crash simulator reports it in 2,135 of 5,000 schedules.
+Put back, the crash simulator reports it in 2,134 of 5,000 schedules.
 
 ## What has not been found
 
