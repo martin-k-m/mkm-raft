@@ -10,7 +10,24 @@ milestones are done, and they ship together as 0.1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- Six bugs in the snapshot, recovery and membership paths, found with a new
+  crash simulator: a follower could claim, and even commit, entries it had never
+  checked; a power cut during a snapshot install could leave a broken log; some
+  requests were never answered; two membership changes could leave the cluster
+  unable to elect anyone; and a new log file's name was not synced. See
+  [docs/BUGS.md](docs/BUGS.md) §9 to §14.
+
 ### Added
+
+- A deterministic crash simulator over the real server, storage and Raft code,
+  with power cuts between disk operations, and `tools/planted_bugs.py`, which
+  puts bugs back to show the simulator reports them. See
+  [EXPLAIN.md](EXPLAIN.md).
+- `quorum serve -snapshot-threshold` to turn log compaction on.
+- `bench/compaction.py`, which measures disk use and restart load with and
+  without compaction.
 
 - A cluster dashboard in [dashboard/](dashboard/README.md): a React and
   TypeScript page, a REST API with Server-Sent Events, the history in Postgres,

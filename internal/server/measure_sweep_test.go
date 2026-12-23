@@ -15,7 +15,7 @@ import (
 	"github.com/martin-k-m/quorum/internal/fsm"
 )
 
-var sweepWrites = flag.String("quorum.sweep", "10000,25000,50000,100000", "write counts for TestMeasureCompactionSweep")
+var sweepWrites = flag.String("quorum.sweep", "10500,25500,50500,100500", "write counts for TestMeasureCompactionSweep")
 
 // TestMeasureCompactionSweep is the data behind docs/img/compaction.svg: how
 // the disk use and the restart load grow with history, with and without

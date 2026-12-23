@@ -32,8 +32,6 @@ var (
 	simSeedBase = flag.Int64("quorum.sim.seedbase", 1, "first seed of the crash simulator")
 )
 
-func sortStrings(s []string) { sort.Strings(s) }
-
 const (
 	simElectionTick  = 10
 	simHeartbeatTick = 2
@@ -52,6 +50,7 @@ type simNode struct {
 	boots   int
 	upAt    int // tick to restart at, while down
 	checked uint64
+	kept    uint64 // highest index this node ever knew was committed
 }
 
 type simFlight struct {
@@ -113,6 +112,8 @@ type faultMix struct {
 	noise                 float64 // chance per tick of a background write
 	partition, heal       float64 // chance per tick
 	patience              int     // ticks a client waits before it gives up
+	churn                 float64 // chance per tick of a membership change
+	replay                float64 // chance per tick that an old message arrives again
 }
 
 func drawMix(rng *rand.Rand) faultMix {
@@ -125,6 +126,8 @@ func drawMix(rng *rand.Rand) faultMix {
 		partition: 0.004 + 0.026*rng.Float64(),
 		heal:      0.01 + 0.05*rng.Float64(),
 		patience:  15 + rng.Intn(70),
+		churn:     0.005 + 0.055*rng.Float64(),
+		replay:    0.5 * rng.Float64(),
 	}
 }
 
@@ -138,6 +141,7 @@ type sim struct {
 	nodes     map[uint64]*simNode
 	net       []simFlight
 	due       []simFlight    // this tick's deliveries, kept to reuse its memory
+	old       []raft.Message // a few messages sent earlier, for replay
 	side      map[uint64]int // partition group; all zero when healed
 	tick      int
 	clock     int64 // orders client calls and returns
@@ -220,6 +224,11 @@ func (w *sim) start(n *simNode) {
 	srv.onApply = func(e raft.Entry) { w.applied(n, e) }
 	n.srv, n.pending, n.checked = srv, map[uint64]pendingEntry{}, 0
 	n.boots++
+	// It had fsynced that entry and everything before it, and nothing may ever
+	// remove a committed entry.
+	if last := srv.node.LastIndex(); last < n.kept {
+		w.fail("node %d restarted with its log ending at %d, having known index %d was committed", n.id, last, n.kept)
+	}
 	if term := srv.node.Term(); term < w.termShown[n.id] {
 		w.fail("node %d restarted at term %d after telling others it was at term %d", n.id, term, w.termShown[n.id])
 	}
@@ -285,6 +294,14 @@ func (w *sim) send(m raft.Message) {
 		}
 		w.votedFor[k] = m.To
 	}
+	if m.Type == raft.MsgAppResp && !m.Reject {
+		w.checkClaim(m)
+	}
+	if len(w.old) < 40 {
+		w.old = append(w.old, m)
+	} else if w.rng.Intn(20) == 0 {
+		w.old[w.rng.Intn(len(w.old))] = m
+	}
 	if w.side[m.From] != w.side[m.To] {
 		return
 	}
@@ -309,6 +326,41 @@ func (w *sim) send(m raft.Message) {
 }
 
 // --- invariants --------------------------------------------------------------
+
+// checkClaim looks at a follower saying "my log matches yours up to Match" at
+// the moment it says it. The leader counts that toward committing, so it has to
+// be true: the same term at that index, which by Raft's log matching property
+// means the same entries all the way up to it.
+//
+// The checks on applied state and on client histories would also see a false
+// claim, but only if the leader then failed in the few ticks before the
+// follower was repaired.
+func (w *sim) checkClaim(m raft.Message) {
+	follower, leader := w.nodes[m.From].srv, w.nodes[m.To].srv
+	if follower == nil || leader == nil || leader.node.Role() != raft.Leader || leader.node.Term() != m.Term {
+		return
+	}
+	held, ok := termAt(follower.node, m.Match)
+	if !ok {
+		return // compacted here, so committed
+	}
+	want, ok := termAt(leader.node, m.Match)
+	switch {
+	case m.Match > leader.node.LastIndex():
+		w.fail("false match: node %d claims index %d, past the end of leader %d's log at %d", m.From, m.Match, m.To, leader.node.LastIndex())
+	case ok && held != want:
+		w.fail("false match: node %d claims index %d where it holds term %d and leader %d holds term %d", m.From, m.Match, held, m.To, want)
+	}
+}
+
+// termAt returns the term of the entry a node holds at index, if it still knows.
+func termAt(n *raft.Node, index uint64) (uint64, bool) {
+	log := n.Entries() // log[0] stands for the last entry the snapshot covers
+	if index < log[0].Index || index > n.LastIndex() {
+		return 0, false
+	}
+	return log[index-log[0].Index].Term, true
+}
 
 // applied checks state machine safety: the entry a node applies at an index is
 // the entry every other node, in any term, applied there.
@@ -337,6 +389,7 @@ func (w *sim) check(n *simNode) {
 	s := n.srv
 	node := s.node
 	w.maxIndex = max(w.maxIndex, node.LastIndex())
+	n.kept = max(n.kept, node.Committed())
 
 	if node.Role() == raft.Leader {
 		if prev, ok := w.leaderOf[node.Term()]; ok && prev != n.id {
@@ -530,10 +583,13 @@ func (w *sim) faults() {
 		n.disk.aim = w.rng.Intn(12)
 	}
 
-	if w.reconfigures() && w.rng.Float64() < 0.012 {
+	if w.reconfigures() && w.rng.Float64() < w.mix.churn {
 		if n := w.target(); n != nil && n.srv.node.Role() == raft.Leader {
 			perm := w.rng.Perm(len(w.ids))
-			next := []uint64{w.ids[perm[0]], w.ids[perm[1]], w.ids[perm[2]]}
+			var next []uint64
+			for _, i := range perm[:2+w.rng.Intn(4)] {
+				next = append(next, w.ids[i])
+			}
 			resp := make(chan confResult, 1)
 			before := n.srv.node.LastIndex()
 			w.run(n, false, func(s *Server) { s.changeMembership(confReq{voters: next, resp: resp}, n.pending) })
@@ -576,6 +632,11 @@ func (w *sim) step() {
 			w.start(n)
 		}
 		w.run(n, false, func(s *Server) { s.tick() })
+	}
+	if !w.healing && len(w.old) > 0 && w.rng.Float64() < w.mix.replay {
+		if m := w.old[w.rng.Intn(len(w.old))]; w.side[m.From] == w.side[m.To] {
+			w.net = append(w.net, simFlight{at: w.tick, m: m})
+		}
 	}
 	due, later := w.due[:0], w.net[:0]
 	for _, f := range w.net {

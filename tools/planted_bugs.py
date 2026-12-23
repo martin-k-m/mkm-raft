@@ -6,6 +6,9 @@ report one. For every bug below this copies the repository to a temporary
 folder, edits the copy, and runs the simulator on it. The bug counts as caught
 when some schedule reports a violation.
 
+One bug needs a chain of events the random schedules do not produce. It is
+listed in UNIT_TEST_ONLY and has to fail the Raft unit tests instead.
+
     python3 tools/planted_bugs.py
     python3 tools/planted_bugs.py --seeds 20000 --only "vote not saved"
 """
@@ -78,6 +81,8 @@ BUGS = [
      "if s.node.Term() != before.term || s.node.VotedFor() != before.vote {", "if s.node.Term() != before.term {"),
 ]
 
+UNIT_TEST_ONLY = {"old append below the snapshot acknowledged as the whole log"}
+
 SUMMARY = re.compile(r"(\d+) schedules, (\d+) with a violation")
 
 
@@ -92,6 +97,11 @@ def simulate(tree: Path, seeds: int) -> tuple[int, int, str]:
     if not found:
         sys.exit(f"the simulator did not run to the end:\n{run.stdout[-3000:]}\n{run.stderr[-3000:]}")
     return int(found[1]), int(found[2]), run.stdout
+
+
+def unit_tests_fail(tree: Path) -> bool:
+    run = subprocess.run(["go", "test", "./internal/raft/", "-count=1"], cwd=tree, capture_output=True, text=True)
+    return "--- FAIL" in run.stdout
 
 
 def main() -> int:
@@ -111,7 +121,7 @@ def main() -> int:
         print(f"unchanged code: 0 of {args.seeds} schedules report a violation\n")
         print(f"{'bug':<62}{'origin':<9}schedules that caught it")
 
-        missed = 0
+        missed = by_unit_test = 0
         for name, origin, file, old, new in bugs:
             path = tree / file
             clean = path.read_text()
@@ -119,11 +129,19 @@ def main() -> int:
                 sys.exit(f"{name!r}: expected the text exactly once in {file}, found {clean.count(old)}")
             path.write_text(clean.replace(old, new))
             total, failed, _ = simulate(tree, args.seeds)
+            result = f"{failed} of {total}"
+            if not failed:
+                if name in UNIT_TEST_ONLY and unit_tests_fail(tree):
+                    by_unit_test += 1
+                    result += "; a unit test catches it"
+                else:
+                    missed += 1
+                    result += "   MISSED"
             path.write_text(clean)
-            missed += failed == 0
-            print(f"{name:<62}{origin:<9}{failed} of {total}" + ("" if failed else "   MISSED"), flush=True)
+            print(f"{name:<62}{origin:<9}{result}", flush=True)
 
-    print(f"\n{len(bugs) - missed} of {len(bugs)} caught")
+    caught = len(bugs) - missed - by_unit_test
+    print(f"\n{len(bugs)} bugs: {caught} caught by the simulator, {by_unit_test} by a unit test only, {missed} missed")
     return 1 if missed else 0
 
 

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"io"
 	"io/fs"
+	"maps"
 	"math/rand"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/martin-k-m/quorum/internal/storage"
@@ -17,13 +19,13 @@ import (
 //
 //   - Bytes written to a file but not fsynced may be lost, or only partly kept.
 //   - A file created or renamed but whose directory was not fsynced may not be
-//     there, or may still have its old name. Names are applied in the order
-//     they were made, as a journaling filesystem does.
+//     there, or may still have its old name. Any of those changes may persist
+//     without the others, except that changes to one name stay in order.
 type simDisk struct {
 	rng     *rand.Rand
 	live    map[string]*inode // the names as the running process sees them
 	durable map[string]*inode // the names a power cut would leave
-	pending []func(map[string]*inode)
+	pending []nameChange      // creates and renames no directory fsync covers
 
 	// fuse counts disk operations down to a power cut; -1 means none is due.
 	fuse int
@@ -36,6 +38,11 @@ type simDisk struct {
 }
 
 type inode struct{ data, synced []byte }
+
+type nameChange struct {
+	names []string // the names it touches
+	apply func(map[string]*inode)
+}
 
 // powerCut is what a disk operation panics with when the power goes. The
 // simulator recovers it; nothing after that operation runs, as on a real node.
@@ -75,17 +82,27 @@ func (d *simDisk) step(op, name string, torn func()) {
 
 // reboot applies what a power cut does to everything not yet fsynced.
 func (d *simDisk) reboot() {
-	for _, apply := range d.pending[:d.rng.Intn(len(d.pending)+1)] {
-		apply(d.durable)
+	kept := make([]bool, len(d.pending))
+	for i := range kept {
+		kept[i] = d.rng.Intn(2) == 0
+	}
+	// A change that persisted drags along the earlier ones to the same names.
+	for i := len(kept) - 1; i > 0; i-- {
+		for j := range i {
+			if kept[i] && slices.ContainsFunc(d.pending[j].names, func(n string) bool { return slices.Contains(d.pending[i].names, n) }) {
+				kept[j] = true
+			}
+		}
+	}
+	for i, c := range d.pending {
+		if kept[i] {
+			c.apply(d.durable)
+		}
 	}
 	d.pending = nil
 	d.live = map[string]*inode{}
-	names := make([]string, 0, len(d.durable))
-	for name := range d.durable {
-		names = append(names, name)
-	}
-	sortStrings(names) // the rng must not depend on map order
-	for _, name := range names {
+	// Sorted, so that what the rng does never depends on map order.
+	for _, name := range slices.Sorted(maps.Keys(d.durable)) {
 		n := d.durable[name]
 		if bytes.HasPrefix(n.data, n.synced) {
 			keep := len(n.synced) + d.rng.Intn(len(n.data)-len(n.synced)+1)
@@ -111,7 +128,7 @@ func (d *simDisk) OpenFile(name string, flag int) (storage.File, error) {
 		d.step("create", name, nil)
 		n = &inode{}
 		d.live[name] = n
-		d.pending = append(d.pending, func(m map[string]*inode) { m[name] = n })
+		d.pending = append(d.pending, nameChange{[]string{name}, func(m map[string]*inode) { m[name] = n }})
 	case flag&os.O_TRUNC != 0:
 		d.step("truncate", name, nil)
 		n.data = nil
@@ -135,14 +152,14 @@ func (d *simDisk) Rename(oldName, newName string) error {
 	}
 	delete(d.live, oldName)
 	d.live[newName] = n
-	d.pending = append(d.pending, func(m map[string]*inode) { delete(m, oldName); m[newName] = n })
+	d.pending = append(d.pending, nameChange{[]string{oldName, newName}, func(m map[string]*inode) { delete(m, oldName); m[newName] = n }})
 	return nil
 }
 
 func (d *simDisk) SyncDir(string) error {
 	d.step("directory fsync", "", nil)
-	for _, apply := range d.pending {
-		apply(d.durable)
+	for _, c := range d.pending {
+		c.apply(d.durable)
 	}
 	d.pending = nil
 	return nil

@@ -45,6 +45,32 @@ jobs:
       - name: CLI smoke test
         run: "./quorum --help 2>&1 | grep -q '^usage: quorum'"
 
+  # Power cuts between disk operations, over the real server, storage and Raft
+  # code. A failure names its seed; see EXPLAIN.md to rerun it.
+  simulator:
+    name: crash simulator · planted bugs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: true
+
+      - name: Crash simulator
+        run: go test ./internal/server/ -run TestSim -v -count=1 -quorum.sim.seeds=20000
+
+      # A clean run means something only if the same run reports the bugs.
+      - name: Every planted bug is caught
+        run: python3 tools/planted_bugs.py --seeds 5000
+
+      - name: The figure matches the saved numbers
+        run: |
+          python3 bench/compaction.py --draw
+          git diff --exit-code docs/img/compaction.svg
+
   # The dashboard is its own Go module and an npm package, so the job above does
   # not see it.
   dashboard:

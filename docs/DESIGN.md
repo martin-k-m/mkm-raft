@@ -322,9 +322,15 @@ campaigns at ever-rising terms, and a bare Raft node would step down for each
 one. Two rules stop that: a vote request from a node outside the current
 configuration is **ignored outright**, not merely rejected, so it cannot even
 raise the recipient's term; and a node that is not a voter in its own
-configuration does not campaign at all. As a courtesy the leader also sends
-the final configuration entry to the nodes it removes, so a reachable one
-learns to stop.
+configuration does not campaign once the entry that removed it has committed.
+As a courtesy the leader also sends the removed nodes the final configuration
+entry, and then the news that it committed, so a reachable one learns to stop.
+
+Both rules have an exception, and leaving it out stopped clusters for good
+([BUGS.md](BUGS.md) §12 and §13). A node whose removal has not committed may
+still campaign, because it can hold the only log long enough to win. And a vote
+request from a non-voter is answered when the candidate's log is newer than the
+recipient's, because then it is the recipient's configuration that may be old.
 
 ### 10.2 Membership is consensus; addressing is not
 

@@ -579,6 +579,76 @@ the runner is simply loaded — and none of this test work answers it.
 
 ---
 
+## 9. A follower claimed entries it had never checked
+
+A follower's reply says "my log matches yours up to here", and the leader counts
+that toward a majority. After a snapshot, three paths answered with the
+follower's *last* index: installing a snapshot, being sent one it already had,
+and receiving an old AppendEntries from below the snapshot. A follower can hold
+leftover entries from a dead leader after the point that was checked. The leader
+then counted copies that did not exist and could commit a write that only it
+held. The third path also let the follower commit and apply the leftovers, so two
+nodes applied different entries at one index.
+
+Spotted by reading the snapshot code, then reached by the crash simulator as a
+state machine safety violation and a history that was not linearizable. It is
+rare: it needs a stale tail, a snapshot sent out of turn and then a commit.
+
+**Fix:** a reply claims only what that message showed to match, or what is
+already committed. Pinned by `internal/raft/repair_test.go`.
+
+## 10. A power cut between saving a snapshot and rewriting the log
+
+Installing a snapshot saves it, then rewrites the log. Losing power between the
+two left the new snapshot beside the old log. On restart, entries past the
+snapshot's index were kept even when the log disagreed with the snapshot at that
+index, so the node held a log whose terms went *down*, and appended after it.
+
+Found by the simulator's log check.
+
+**Fix:** startup drops a log that contradicts the snapshot and finishes the
+rewrite before the node runs.
+
+## 11. Requests that were never answered
+
+A caller of `put` or `get` waits for its log index to apply. Two paths lost the
+caller. A leader's snapshot moved the applied index past it without applying
+anything there. And a node that lost leadership and won it back could append at
+the same index again, replacing the first caller in the map. Both calls blocked
+until the node stopped.
+
+**Fix:** both are now told the outcome is unknown.
+
+## 12. A removed node with the longest log would not campaign
+
+A node applies a configuration when the entry is appended. So a node being
+removed stopped campaigning at once, even while the removal was uncommitted and
+could still be needed. If it held the longest log and the remaining voters
+needed it for the old majority, it would not stand and would not vote for a
+shorter log. Nothing could be elected again.
+
+**Fix:** it may campaign until the removal commits, and the leader tells it when
+it has.
+
+## 13. A newer candidate was ignored by a node with an old configuration
+
+Vote requests from non-voters were dropped, so that a removed node cannot disturb
+the cluster. A node far behind could hold a configuration from before the
+candidate was added back, and drop its request. If that node's vote was needed,
+nothing could be elected again.
+
+**Fix:** a request from a non-voter is answered when the candidate's log is newer
+than our own.
+
+## 14. A new log file's name was not made durable
+
+The log was created and fsynced, but its directory never was. POSIX allows a
+power cut to then lose the file, and with it the node's vote and entries. ext4 in
+its default mode usually commits the name with the first fsync, so this may not
+happen there.
+
+**Fix:** fsync the directory when the log is opened.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak has not produced a linearizability
