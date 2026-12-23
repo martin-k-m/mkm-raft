@@ -733,30 +733,24 @@ func (s *Server) read(req getReq, pending map[uint64]pendingEntry) {
 		req.resp <- getResult{leader: lead, err: errNotLeader}
 		return
 	}
-	// A linearizable read barrier: propose a no-op entry (fsm.Apply
-	// already treats nil Data as a no-op — the same shape as the
-	// no-op a new leader appends on election, raft.Node.becomeLeader)
-	// and only read the state machine once THAT entry has committed
-	// and applied, rather than answering from whatever is in the
-	// fsm right now.
+	// A linearizable read barrier: propose a no-op entry (fsm.Apply already
+	// treats nil Data as a no-op, the same shape as the no-op a new leader
+	// appends on election, raft.Node.becomeLeader) and only read the state
+	// machine once THAT entry has committed and applied, rather than answering
+	// from whatever is in the fsm right now.
 	//
-	// This is what actually closes the gap fsm.FSM.Get's doc warns
-	// about: a leader that has lost contact with the majority (a
-	// network partition, most concretely) can still believe it's
-	// the leader and can still answer a plain local read with data
-	// that's already stale relative to what the real majority has
-	// gone on to commit — internal/checker's chaos test caught
-	// exactly this once the fault window was widened enough to
-	// outlast an election. A no-op can only ever commit with a real
-	// majority behind it, so a stale/partitioned leader's read
-	// barrier simply never commits, and the read never answers,
-	// instead of answering wrong — the same fail-closed choice
-	// docs/DESIGN.md §1 makes for writes under a partition, now
-	// applied to reads too. The cost is real: every Get now pays a
-	// full replication round trip and a durable log entry, and (like
-	// Propose already did) has no timeout of its own — a caller stuck
-	// behind a permanently unreachable majority blocks forever, same
-	// as an undeliverable Propose already could.
+	// This is what closes the gap fsm.FSM.Get's doc warns about: a leader that
+	// has lost contact with the majority (a network partition, most
+	// concretely) can still believe it is the leader and could answer a plain
+	// local read with data already stale relative to what the real majority has
+	// gone on to commit. internal/checker's chaos test caught exactly this once
+	// the fault window was widened enough to outlast an election. A no-op can
+	// only commit with a real majority behind it, so a partitioned leader's
+	// read never answers instead of answering wrong, the same fail-closed
+	// choice docs/DESIGN.md §1 makes for writes. The cost is real: every Get
+	// pays a full replication round trip and a durable log entry, and (like
+	// Propose) has no timeout of its own, so a caller stuck behind a
+	// permanently unreachable majority blocks forever.
 	before := s.snapshot()
 	term := s.node.Term()
 	idx := s.node.LastIndex() + 1
