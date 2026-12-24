@@ -147,6 +147,8 @@ UNIT_TEST_ONLY = {
     "late rejection rewinds a follower",
     # Needs a leader replaced in the middle of a change, and a read at that moment.
     "read during a membership change asks only the new voters",
+    # Rare since nodes ask before an election: it no longer showed in 5,000 schedules.
+    "newer candidate ignored by a node with an old configuration",
     # The simulator saw it once in 200,000 schedules.
     "long conflicting tail backed up one entry at a time",
     # Rare: one seed in 5,000 sees it.

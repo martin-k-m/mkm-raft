@@ -246,3 +246,24 @@ func TestAMembershipChangeDoesNotDeposeTheLeader(t *testing.T) {
 		}
 	}
 }
+
+// docs/BUGS.md §13: a node that missed a membership change does not know a voter
+// that was added since. If that voter has the newer log it has to be answered, or
+// a cluster that needs both of them never elects anyone. If it has not, silence is
+// what keeps a removed node from disturbing the others.
+func TestAStrangerIsAnsweredOnlyIfItsLogIsNewer(t *testing.T) {
+	for _, kind := range []MsgType{MsgPreVote, MsgVote} {
+		for index, answered := range map[uint64]bool{1: false, 2: false, 3: true} {
+			n := New(Config{ID: 1, Peers: []uint64{1, 2, 3}, ElectionTick: 10, HeartbeatTick: 2})
+			n.Restore(1, None, []Entry{{Term: 1, Index: 1}, {Term: 1, Index: 2}})
+			n.Step(Message{Type: kind, From: 4, To: 1, Term: 2, LogIndex: index, LogTerm: 1})
+			got := n.ReadMessages()
+			if (len(got) == 1) != answered || answered && got[0].Reject {
+				t.Errorf("%v from a stranger whose log ends at %d of 2: answered %+v", kind, index, got)
+			}
+			if !answered && n.Term() != 1 {
+				t.Errorf("%v from a stranger moved the term to %d", kind, n.Term())
+			}
+		}
+	}
+}

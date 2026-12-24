@@ -270,7 +270,7 @@ The write numbers were measured with all nodes in one process on one Windows mac
 - A write sent to a leader that then loses its majority waits until that node hears from the cluster again or stops. A read is refused once the leader steps down, after one to two election timeouts. The command line does not set a timeout.
 - Nodes from before pre-vote do not answer it. While a majority of the cluster still runs such a version, an upgraded node cannot be elected.
 - The command line does not follow the leader hint. You retry.
-- A leader that hears from no majority for one to two election timeouts steps down, so a network that loses 40% or more of all messages leaves the cluster without a leader more of the time than before. See [docs/DECISIONS.md](docs/DECISIONS.md) §10.
+- A leader that hears from no majority for one to two election timeouts steps down, so a very bad network leaves it without a leader more of the time than before: with three nodes from about 40% of messages lost, with five from about 50%. See [docs/DECISIONS.md](docs/DECISIONS.md) §10.
 - Log compaction is off by default. Without `-snapshot-threshold`, the log grows without bound and a restart replays all of it.
 - A snapshot travels to a follower in one message. Log entries travel in pieces of at most 1 MB, one at a time.
 - A node removed from the cluster that misses the news keeps asking whether it would win an election. The others ignore it. A request already waiting on such a node waits until it hears or stops.
