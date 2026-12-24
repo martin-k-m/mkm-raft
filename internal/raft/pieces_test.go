@@ -136,3 +136,102 @@ func TestANodeBeingRemovedKeepsHearingFromTheLeader(t *testing.T) {
 		t.Fatal("the change committed, so this shows nothing")
 	}
 }
+
+// newLeader returns node 1, just elected in term 3, with entries 1 to 10 of term 1,
+// 11 to 20 of term 2, and its own at 21. Node 2 lacks what comes after 10.
+func newLeader(t *testing.T) *Node {
+	t.Helper()
+	n := New(Config{ID: 1, Peers: []uint64{1, 2, 3}, ElectionTick: 10, HeartbeatTick: 2})
+	var log []Entry
+	for i := uint64(1); i <= 20; i++ {
+		log = append(log, Entry{Term: 1 + (i-1)/10, Index: i, Data: []byte("0123456789")})
+	}
+	n.Restore(2, None, log)
+	n.maxMessage = 25 // two entries
+	n.Step(Message{Type: MsgHup})
+	n.Step(Message{Type: MsgVoteResp, From: 3, To: 1, Term: 3})
+	if n.Role() != Leader {
+		t.Fatal("not elected")
+	}
+	return n
+}
+
+// Node 2 has said that it holds entries 1 to 10, and then restarts. It knows only
+// what its snapshot covers to be committed, 5, and the rest of its log is from an
+// old leader. So where it asks the leader to continue is below what it confirmed.
+// The leader used to take that for an old message, every time.
+func TestAFollowerThatRestartsWithAConflictingTailCatchesUp(t *testing.T) {
+	leader := newLeader(t)
+	leader.Step(Message{Type: MsgAppResp, From: 2, To: 1, Term: 3, Match: 10})
+
+	restarted := New(Config{ID: 2, Peers: []uint64{1, 2, 3}, ElectionTick: 1000, HeartbeatTick: 2})
+	restarted.RestoreSnapshot(&Snapshot{Index: 5, Term: 1, Config: restarted.Config()})
+	var log []Entry
+	for i := uint64(6); i <= 20; i++ {
+		log = append(log, Entry{Term: 1, Index: i, Data: []byte("0123456789")})
+	}
+	restarted.Restore(3, None, log)
+
+	for range 300 {
+		leader.Tick()
+		for _, m := range to(2, leader.ReadMessages()) {
+			restarted.Step(m)
+		}
+		for _, m := range restarted.ReadMessages() {
+			leader.Step(m)
+		}
+	}
+	if restarted.log.term(21) != 3 || restarted.Committed() != 21 {
+		t.Fatalf("it holds %d entries, %d of them committed, and the leader has 21", restarted.LastIndex(), restarted.Committed())
+	}
+}
+
+// Every write during a round trip repeats the question that the follower is about
+// to refuse. That is one refusal, however often it arrives.
+func TestARepeatedRejectionSendsOnePiece(t *testing.T) {
+	leader := newLeader(t)
+	follower := New(Config{ID: 2, Peers: []uint64{1, 2, 3}, ElectionTick: 1000, HeartbeatTick: 2})
+	for range 20 {
+		leader.Step(Message{Type: MsgProp, Entries: []Entry{{Data: []byte("w")}}})
+	}
+	for _, m := range to(2, leader.ReadMessages()) {
+		follower.Step(m)
+	}
+	refusals := follower.ReadMessages()
+	if len(refusals) < 10 {
+		t.Fatalf("only %d refusals, so this shows nothing", len(refusals))
+	}
+	for _, m := range refusals {
+		leader.Step(m)
+	}
+	if sent := to(2, leader.ReadMessages()); len(sent) != 1 {
+		t.Fatalf("%d refusals of the same question were answered with %d messages", len(refusals), len(sent))
+	}
+}
+
+// A heartbeat sends a piece again, with what was written since. If the first copy
+// is still on its way the transport drops the second. The answer to the first then
+// covers less than the leader last sent, and has to bring the next piece anyway.
+func TestAnAnswerToTheFirstCopyOfAPieceBringsTheNext(t *testing.T) {
+	net := newNetwork(t, 1, 2, 3)
+	net.campaign(1)
+	leader, follower := net.nodes[1], net.nodes[2]
+	big := func() {
+		leader.Step(Message{Type: MsgProp, Entries: []Entry{{Data: make([]byte, bulkBytes+1)}}})
+	}
+	big()
+	first := to(2, leader.ReadMessages())
+	big()
+	for range leader.heartbeatTimeout {
+		leader.Tick()
+	}
+	leader.ReadMessages() // dropped
+	net.deliver(first...)
+	net.deliver(to(1, follower.ReadMessages())...)
+	for _, m := range to(2, leader.ReadMessages()) {
+		if len(m.Entries) > 0 {
+			return
+		}
+	}
+	t.Fatal("nothing goes out before the next heartbeat")
+}

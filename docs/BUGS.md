@@ -810,7 +810,11 @@ report the next fsync of the file as fine. A node that stopped at the failed fsy
 and started again read its log back, synced it (§18), and stood by entries and
 votes that were not on disk. A power cut then lost them.
 
-**Fix:** recovery writes what it read to a new file, and syncs and renames that.
+**Fix:** recovery writes every record back over itself and syncs that, which makes the
+system write the bytes again. The first version wrote a new file and renamed it.
+Review caught two faults in that: a node could not start on a disk without room for a
+second copy, and on Windows, where a directory cannot be synced, a power cut could
+take the renamed file with everything written since.
 Tested against a model of that behavior, not a real failing disk.
 
 ## 24. A snapshot slower than an election timeout never arrived
@@ -855,6 +859,23 @@ with tiny messages. A leader sent nothing to a node being removed, although such
 node may campaign until its removal commits. Two of them with different long logs
 took turns leading, each undoing what the other had sent, for as long as the
 simulator ran. The leader now keeps sending to them until the removal commits.
+
+Review found three more faults in the first version, all about answers that cross
+with something else:
+
+- A follower that restarted with a conflicting tail stayed behind for ever. After a
+  restart it knows less to be committed, so where it asked to continue was below what
+  it had confirmed, and the leader took that for an old message. The simulator had
+  missed this.
+- Every write repeats a question the follower has not answered yet, and every refusal
+  brought another piece. Over a link of 2 MB/s with 40 ms delay, 4 MB took 6.4 to 6.8
+  seconds and 11 MB. It now takes 2.6 to 3.0 seconds and 4 to 5 MB (three runs each).
+- When a piece was sent again with more in it and the transport dropped that copy, the
+  next piece waited for a heartbeat.
+
+A rejection now names the index it refuses, and the leader ignores one that is not
+about its latest question. Nodes from before this do not name it, and are treated as
+before in that respect.
 
 ## 27. One bad link could stop the cluster, or depose its leader for nothing
 

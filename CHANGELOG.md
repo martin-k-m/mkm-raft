@@ -45,8 +45,8 @@ milestones are done, and they ship together as 0.1.0.
   one already in a log is skipped. See [docs/BUGS.md](docs/BUGS.md) §19.
 - A process crash between a write and its fsync, followed by a power cut, could
   lose an acknowledged entry or a granted vote, because recovery trusted what it
-  read back without syncing it. Recovery now writes the log to a new file and
-  syncs that, which also covers a failed fsync, after which the kernel may drop
+  read back without syncing it. Recovery now writes the log back over
+  itself and syncs that, which also covers a failed fsync, after which the kernel may drop
   the data and report the next fsync as fine. A read error during recovery now
   stops the start. It used to cut the log off at that point. See [docs/BUGS.md](docs/BUGS.md) §18.
 - Six bugs in the snapshot, recovery and membership paths, found while building

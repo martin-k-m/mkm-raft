@@ -184,10 +184,9 @@ func TestLeaderSendsSnapshotWhenTheFollowerIsBehindTheCompactionPoint(t *testing
 		t.Fatalf("Compact: %v", err)
 	}
 
-	// Node 3 is still at the beginning. Rejecting drives next down to 1, which
-	// is below the compaction point.
+	// Node 3 is still at the beginning, which is below the compaction point.
 	n.ReadMessages()
-	n.Step(Message{Type: MsgAppResp, From: 3, Term: n.Term(), Reject: true, Match: 0})
+	n.Tick() // a heartbeat
 
 	var snaps int
 	for _, m := range n.ReadMessages() {
@@ -197,7 +196,7 @@ func TestLeaderSendsSnapshotWhenTheFollowerIsBehindTheCompactionPoint(t *testing
 				t.Fatalf("MsgSnap carried %+v, want index %d", m.Snap, n.SnapshotIndex())
 			}
 		}
-		if m.To == 3 && m.Type == MsgApp {
+		if m.To == 3 && m.Type == MsgApp && len(m.Entries) > 0 {
 			t.Fatal("sent entries to a follower whose entries have been compacted away")
 		}
 	}
