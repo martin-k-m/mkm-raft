@@ -254,6 +254,9 @@ func (w *sim) start(n *simNode) {
 	if term := srv.node.Term(); term < w.termShown[n.id] {
 		w.fail("node %d restarted at term %d after telling others it was at term %d", n.id, term, w.termShown[n.id])
 	}
+	if to, ok := w.votedFor[[2]uint64{n.id, srv.node.Term()}]; ok && srv.node.VotedFor() != to {
+		w.fail("node %d restarted without its vote for %d in term %d, and could vote again", n.id, to, srv.node.Term())
+	}
 	w.check(n)
 }
 

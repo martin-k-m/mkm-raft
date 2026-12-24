@@ -59,7 +59,8 @@ After every event:
 - Every node that applies log index *i* applies the same entry there.
 - A node's map equals the map you get by applying entries 1 to its applied index.
 - At most one leader per term. At most one vote per node per term.
-- A node never restarts at a lower term than it has told others.
+- A node never restarts at a lower term than it has told others, or without a vote
+  it has given in its current term.
 - Its log has no gaps, and terms never go down along it.
 - No request is left waiting on an index that was already applied.
 - When a node answers a read, it has applied everything that any node had applied
