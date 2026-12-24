@@ -1,10 +1,12 @@
 # mkm-raft
 
-**mkm-raft is a key-value store in Go that replicates every write across a cluster with the Raft consensus algorithm, written from the protocol up.** It runs on 3 or 5 nodes and offers `get`, `put` and `delete`, linearizable on single keys.
+**A key-value store in Go that copies every write across 3 or 5 nodes with the Raft consensus algorithm, written from the protocol up.** It offers `get`, `put` and `delete` on single keys, and a live dashboard where you can stop the leader and watch an election.
 
 The project used to be named quorum. The command, the Go module and the dashboard page still use that name.
 
 [![CI](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml/badge.svg)](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml)
+
+**Known bugs:** one malformed command sent to the RPC port stops every node. The fix is in draft PR [21](https://github.com/martin-k-m/mkm-raft/pull/21), not merged.
 
 **Measured:** 200 randomized schedules over real sockets, with partitions, a lossy network and node restarts, 0 violations (nightly soak, 24 December 2026). That soak stops nodes cleanly and never cuts power. A separate crash simulator does, on a simulated disk and network: 20,000 schedules, 368,538 power cuts and 158,550 process crashes, 0 violations (CI, 24 December 2026). [All results](#how-it-was-tested).
 
@@ -21,7 +23,7 @@ git clone https://github.com/martin-k-m/mkm-raft && cd mkm-raft
 docker compose up --build   # then open http://localhost:8080
 ```
 
-Claude Code helped build this project.
+Built with Claude Code.
 
 ## Also here
 
