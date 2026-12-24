@@ -68,3 +68,10 @@ func (osFS) SyncDir(dir string) error {
 	}
 	return nil
 }
+
+// MakeDir creates a data directory and any missing parents, durably.
+func MakeDir(dir string) error { return makeDir(dir, osFS{}.SyncDir) }
+
+func makeDir(dir string, sync func(string) error) error {
+	return os.MkdirAll(dir, 0o755)
+}
