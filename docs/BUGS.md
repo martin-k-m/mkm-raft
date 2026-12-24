@@ -791,7 +791,7 @@ term, or from there if it has none. The first version of this fix sent only the 
 so three wrong entries at the end of a long term cost the whole term, or a snapshot.
 Review caught that. It also caught that a late rejection could move a follower back
 below what it had confirmed; it is now ignored. A voter whose disk was wiped has to
-leave the cluster and join again. Pinned by `internal/raft/repair_test.go`.
+leave the cluster and join again under a new id. Pinned by `internal/raft/repair_test.go`.
 There is still no pre-vote, so elections can still be started for nothing.
 
 ## What has not been found

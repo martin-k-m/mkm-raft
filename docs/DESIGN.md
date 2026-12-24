@@ -351,6 +351,12 @@ A node being added must also be started with the configuration it is *joining*
 (not one that includes itself), or it would campaign forever before anyone had
 heard of it and arrive with an inflated term.
 
+**A node with an empty disk needs an id that was never used.** Under its old id
+it has forgotten its votes and entries, and a node that was cut off since before
+the removal still counts it as a voter. Those two can elect a leader and overwrite
+committed entries. The code cannot check this. `TestReusedIDWithAnEmptyDisk`
+shows it, with `-quorum.open`.
+
 ### 10.3 What M7 deliberately does not do
 
 - **~~No non-voting catch-up phase.~~** Built since. A node is added as a
