@@ -273,7 +273,7 @@ Found by a test pass on 24 December 2026. Each is still on `main`. All were repr
 | A snapshot that takes longer than an election timeout never installs | In [PR 24](https://github.com/martin-k-m/mkm-raft/pull/24), not merged |
 | A paused peer makes the leader queue messages without limit | In [PR 24](https://github.com/martin-k-m/mkm-raft/pull/24), not merged |
 | Concurrent first sends to a peer leak connections | In [PR 24](https://github.com/martin-k-m/mkm-raft/pull/24), not merged |
-| With compaction off (the default), a follower far behind gets the whole log in one message and may never catch up over a slow link | Open |
+| With compaction off (the default), a follower far behind gets the whole log in one message and may never catch up over a slow link | In [PR 26](https://github.com/martin-k-m/mkm-raft/pull/26), not merged |
 | If messages to the leader are lost while its heartbeats arrive, the cluster stops and elects no new leader | Open. Needs check-quorum and pre-vote |
 | A node that rejoins with an empty disk under its old id can overwrite committed entries | Use a new id. The code cannot check this |
 
