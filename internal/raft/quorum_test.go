@@ -112,6 +112,17 @@ func TestADeafNodeStartsNoElection(t *testing.T) {
 	requireSameLeader(t, c, leader, term)
 }
 
+// It loses only the leader. The others hear it and could vote for it, and say no
+// because they still hear the leader.
+func TestANodeThatLosesOnlyTheLeaderStartsNoElection(t *testing.T) {
+	c := newTicking(1, 2, 3, 4, 5)
+	leader, others := c.settle(t)
+	term := leader.Term()
+	c.lost = func(m Message) bool { return m.From == leader.ID() && m.To == others[0] }
+	c.run(1000)
+	requireSameLeader(t, c, leader, term)
+}
+
 // The leader hears nobody and everybody hears it. This stopped the whole cluster.
 func TestADeafLeaderIsReplaced(t *testing.T) {
 	c := newTicking(1, 2, 3)
