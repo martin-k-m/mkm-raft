@@ -1,12 +1,12 @@
 # mkm-raft
 
-**mkm-raft is a key-value store in Go that replicates every write across a cluster with the Raft consensus algorithm, written from the protocol up.** It runs on 3 or 5 nodes and offers `get`, `put` and `delete`, linearizable on single keys.
+**A key-value store in Go that copies every write across 3 or 5 nodes with the Raft consensus algorithm, written from the protocol up.** It offers `get`, `put` and `delete` on single keys, and a live dashboard where you can stop the leader and watch an election.
 
 The project used to be named quorum. The command, the Go module and the dashboard page still use that name.
 
 [![CI](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml/badge.svg)](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml)
 
-**Known bugs:** `main` has safety and data-loss bugs that these tests did not catch. Fixes are in [PR 19](https://github.com/martin-k-m/mkm-raft/pull/19) and [PR 20](https://github.com/martin-k-m/mkm-raft/pull/20). [Test results](#how-it-was-tested).
+**Known bugs:** `main` has safety and data-loss bugs that these tests did not catch, and one malformed command sent to the RPC port stops every node. Fixes are in draft PRs [19](https://github.com/martin-k-m/mkm-raft/pull/19), [20](https://github.com/martin-k-m/mkm-raft/pull/20) and [21](https://github.com/martin-k-m/mkm-raft/pull/21), not merged. [Test results](#how-it-was-tested).
 
 <img src="docs/img/dashboard.png" width="640" alt="The cluster dashboard: node 3 is stopped, node 2 leads term 2, and a write has committed on the two remaining nodes">
 
@@ -21,7 +21,7 @@ git clone https://github.com/martin-k-m/mkm-raft && cd mkm-raft
 docker compose up --build   # then open http://localhost:8080
 ```
 
-Claude Code helped build this project.
+Built with Claude Code.
 
 ## Also here
 
@@ -135,15 +135,15 @@ The design and the choices with a real alternative are in [docs/DESIGN.md](docs/
 | Test | Result | When it runs |
 |---|---|---|
 | `go test ./... -race` | 108 top-level tests pass, 0 fail. 5 more need a flag and were skipped | Every pull request and push to main |
-| 3 nodes, one cut off mid-run | 25 schedules, 3,000 operations, 0 violations | Every pull request and push to main |
-| Membership changes during a partition | 15 schedules, 2,401 operations, 0 violations | Every pull request and push to main |
-| Log compaction on | 10 schedules, 1,200 operations, 0 violations | Every pull request and push to main |
-| Soak: 3 and 5 nodes, random partitions, lossy network, crash and restart | 200 schedules, 48,150 operations, 0 violations | Nightly. Figures from 22 December 2026 |
-| Crash while a membership change is in flight | 40 schedules, 6,400 operations, 0 violations | Nightly. Figures from 22 December 2026 |
+| 3 nodes, one cut off mid-run | Passes in CI. No counts quoted until PRs 19 and 20 merge | Every pull request and push to main |
+| Membership changes during a partition | Passes in CI. No counts quoted until PRs 19 and 20 merge | Every pull request and push to main |
+| Log compaction on | Passes in CI. No counts quoted until PRs 19 and 20 merge | Every pull request and push to main |
+| Soak: 3 and 5 nodes, random partitions, lossy network, crash and restart | Passes in CI. No counts quoted until PRs 19 and 20 merge | Nightly. Figures from 22 December 2026 |
+| Crash while a membership change is in flight | Passes in CI. No counts quoted until PRs 19 and 20 merge | Nightly. Figures from 22 December 2026 |
 | Torn log | The log is cut at every byte offset. Recovery always gives a clean prefix | Every pull request and push to main |
 | Dashboard | 24 Go tests (with Postgres) and 16 web tests pass | Every pull request and push to main |
 
-The first four rows were measured on Linux at commit `9f7732d`. In the runs inspected, the node cut off in the 3-node test was a follower, so that test does not cover leader failure. The soak crashes nodes at random, leaders included.
+These tests never cut power and did not catch the known bugs above. In the runs inspected, the node cut off in the 3-node test was a follower, so that test does not cover leader failure. The soak crashes nodes at random, leaders included.
 
 The nightly workflow is not always green. It failed on 5 of its last 40 runs up to 22 December 2026. The latest was a test in the repeated suite that assumed the leader would not change. It was fixed the same day. See [docs/BUGS.md](docs/BUGS.md).
 
