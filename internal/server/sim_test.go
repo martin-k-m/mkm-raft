@@ -335,7 +335,10 @@ func (w *sim) run(n *simNode, installing bool, event func(*Server)) {
 
 func (w *sim) send(m raft.Message) {
 	// What a message promises has to survive the sender losing power.
-	w.termShown[m.From] = max(w.termShown[m.From], m.Term)
+	// Not a pre-vote or a yes to one, which name a term nobody is in yet.
+	if m.Type != raft.MsgPreVote && (m.Type != raft.MsgPreVoteResp || m.Reject) {
+		w.termShown[m.From] = max(w.termShown[m.From], m.Term)
+	}
 	if m.Type == raft.MsgVoteResp && !m.Reject {
 		k := [2]uint64{m.From, m.Term}
 		if prev, ok := w.votedFor[k]; ok && prev != m.To {

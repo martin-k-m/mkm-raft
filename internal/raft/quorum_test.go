@@ -192,3 +192,57 @@ func TestANodeBehindInTermsCanStillWin(t *testing.T) {
 		t.Fatalf("no working leader: %v", roles(c))
 	}
 }
+
+// Asking a node with an older log would start elections that cannot be won.
+func TestPreVoteAnswers(t *testing.T) {
+	ask := func(term, index, logTerm uint64) (*Node, Message) {
+		n := New(Config{ID: 1, Peers: []uint64{1, 2, 3}, ElectionTick: 10, HeartbeatTick: 2})
+		n.Restore(5, None, []Entry{{Term: 4, Index: 1}, {Term: 5, Index: 2}})
+		n.Step(Message{Type: MsgPreVote, From: 2, To: 1, Term: term, LogIndex: index, LogTerm: logTerm})
+		return n, n.ReadMessages()[0]
+	}
+	for _, c := range []struct {
+		name                 string
+		term, index, logTerm uint64
+		yes                  bool
+		answerTerm           uint64
+	}{
+		{"same log", 6, 2, 5, true, 6},
+		{"newer log", 9, 1, 6, true, 9},
+		{"shorter log", 6, 1, 5, false, 5},
+		{"older log", 9, 7, 4, false, 5},
+		{"behind in terms", 4, 9, 9, false, 5},
+		{"our own term", 5, 9, 9, false, 5},
+	} {
+		n, got := ask(c.term, c.index, c.logTerm)
+		if got.Type != MsgPreVoteResp || got.Reject == c.yes || got.Term != c.answerTerm {
+			t.Errorf("%s: answered %+v", c.name, got)
+		}
+		if n.Term() != 5 || n.VotedFor() != None {
+			t.Errorf("%s: being asked changed the term to %d and the vote to %d", c.name, n.Term(), n.VotedFor())
+		}
+	}
+}
+
+// New voters count at once and have not had time to answer yet. Whenever the change
+// comes, the leader has to survive it.
+func TestAMembershipChangeDoesNotDeposeTheLeader(t *testing.T) {
+	for wait := range 12 {
+		c := newTicking(1, 2, 3, 4, 5)
+		for _, n := range c.nodes {
+			n.base = Configuration{Voters: []uint64{1, 2, 3}}
+			n.recomputeConfig()
+		}
+		leader, _ := c.settle(t)
+		term := leader.Term()
+		c.run(wait)
+		if _, err := leader.ProposeConfChange([]uint64{leader.ID(), 4, 5}); err != nil {
+			t.Fatal(err)
+		}
+		c.run(40)
+		requireSameLeader(t, c, leader, term)
+		if leader.ConfChangeInFlight() {
+			t.Fatal("the change did not finish")
+		}
+	}
+}

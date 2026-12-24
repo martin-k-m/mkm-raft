@@ -63,7 +63,8 @@ type Node struct {
 	vote uint64 // candidate voted for in the current term, or None
 	lead uint64 // current leader for the term, or None
 
-	// Candidate tally: votes received this term, keyed by voter id, value = granted.
+	// Votes received as a candidate, or answers as a pre-candidate, keyed by voter
+	// id, value = granted.
 	votes map[uint64]bool
 
 	// Leader replication state, per follower. next is the index to send next;
@@ -82,6 +83,11 @@ type Node struct {
 	readConfirmed uint64            // the newest round a majority has answered
 	readWanted    bool              // reads are waiting for the round after readSent
 	readAck       map[uint64]uint64 // the newest round each voter has answered
+
+	// heard are the voters that answered this leader since it last checked that it
+	// still has a majority, sinceCheck ticks ago; see prevote.go.
+	heard      map[uint64]bool
+	sinceCheck int
 
 	// transferee is the node a leader is handing leadership to, or None. While
 	// it is set the leader refuses proposals, so the target can catch up to a
@@ -153,6 +159,7 @@ func New(c Config) *Node {
 		match:            map[uint64]uint64{},
 		held:             map[uint64]uint64{},
 		readAck:          map[uint64]uint64{},
+		heard:            map[uint64]bool{},
 		baseElection:     c.ElectionTick,
 		heartbeatTimeout: c.HeartbeatTick,
 		rng:              rng,
@@ -305,12 +312,15 @@ func (n *Node) recomputeConfig() {
 // --- the clock ---------------------------------------------------------------
 
 // Tick advances the logical clock by one. A follower or candidate that reaches
-// its election timeout starts a new election; a leader that reaches its
+// its election timeout asks for a new election; a leader that reaches its
 // heartbeat timeout broadcasts an empty AppendEntries to retain leadership.
 func (n *Node) Tick() {
 	n.elapsed++
 	switch n.role {
 	case Leader:
+		if !n.tickQuorum() {
+			return
+		}
 		if n.elapsed >= n.heartbeatTimeout {
 			n.elapsed = 0
 			clear(n.held) // it may have been lost: send it again
@@ -321,7 +331,7 @@ func (n *Node) Tick() {
 		n.tickTransfer()
 	default:
 		if n.elapsed >= n.electionTimeout {
-			n.campaign()
+			n.preCampaign()
 		}
 	}
 }
@@ -346,19 +356,23 @@ func (n *Node) Step(m Message) {
 	// can leave a cluster unable to elect anyone. Answering is always safe:
 	// safety rests on the log check and on one vote per term. See
 	// docs/DESIGN.md §10.1.
-	if m.Type == MsgVote && !n.config.IsVoter(m.From) && !n.log.newer(m.LogIndex, m.LogTerm) {
+	if (m.Type == MsgVote || m.Type == MsgPreVote) && !n.config.IsVoter(m.From) && !n.log.newer(m.LogIndex, m.LogTerm) {
 		return
 	}
 
 	// Any message from a higher term forces this node to become a follower of
 	// that term before the message is handled. This single rule is what keeps a
 	// stale leader or candidate from acting once the cluster has moved on.
-	if m.Term > n.term {
+	if m.Term > n.term && m.movesTerm() {
 		lead := None
 		if m.Type == MsgApp {
 			lead = m.From
 		}
 		n.becomeFollower(m.Term, lead)
+	}
+
+	if n.role == Leader && m.Term == n.term && (m.Type == MsgAppResp || m.Type == MsgReadResp) {
+		n.heard[m.From] = true
 	}
 
 	switch m.Type {
@@ -382,6 +396,10 @@ func (n *Node) Step(m Message) {
 		n.stepRead(m)
 	case MsgReadResp:
 		n.stepReadResp(m)
+	case MsgPreVote:
+		n.stepPreVote(m)
+	case MsgPreVoteResp:
+		n.stepPreVoteResp(m)
 	}
 }
 
@@ -419,6 +437,7 @@ func (n *Node) becomeLeader() {
 	n.termStart = n.log.lastIndex() + 1
 	n.readConfirmed, n.readWanted = n.readSent, false
 	n.readAck = map[uint64]uint64{}
+	n.heard, n.sinceCheck = map[uint64]bool{}, 0
 	for _, id := range n.config.Replicas() {
 		n.next[id] = n.log.lastIndex() + 1
 		n.match[id] = 0
@@ -433,7 +452,9 @@ func (n *Node) becomeLeader() {
 	n.broadcastAppend()
 }
 
-// campaign starts an election for the next term and solicits votes.
+// campaign starts an election for the next term and solicits votes. The election
+// timer does not call it directly, preCampaign does. A leadership transfer does:
+// there the leader itself asked for the election.
 func (n *Node) campaign() {
 	// A node that is not a voter in its own current configuration does not
 	// campaign once that has committed (see mayCampaign): every attempt would be
@@ -565,6 +586,7 @@ func (n *Node) appendOwn(e Entry) {
 	n.log.append(e)
 	if e.Type == EntryConfChange {
 		n.recomputeConfig()
+		n.sinceCheck = 0 // new voters get the full time to answer
 	}
 	n.match[n.id] = n.log.lastIndex()
 	n.next[n.id] = n.log.lastIndex() + 1

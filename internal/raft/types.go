@@ -26,6 +26,9 @@ const (
 	Candidate
 	// Leader is the single node for the term that accepts proposals and replicates.
 	Leader
+	// PreCandidate is a node that has timed out and is asking whether it would win
+	// an election, before it starts one. See prevote.go.
+	PreCandidate
 )
 
 func (r Role) String() string {
@@ -36,6 +39,8 @@ func (r Role) String() string {
 		return "candidate"
 	case Leader:
 		return "leader"
+	case PreCandidate:
+		return "pre-candidate"
 	default:
 		return "unknown"
 	}
@@ -114,6 +119,13 @@ const (
 	MsgRead
 	// MsgReadResp answers a MsgRead.
 	MsgReadResp
+	// MsgPreVote asks a voter whether it would vote for the sender. Its Term is
+	// the one the sender would campaign in, which it has not moved to. See
+	// prevote.go.
+	MsgPreVote
+	// MsgPreVoteResp answers a MsgPreVote: with that term if the answer is yes,
+	// and with the voter's own term if it is no.
+	MsgPreVoteResp
 )
 
 func (t MsgType) String() string {
@@ -138,6 +150,10 @@ func (t MsgType) String() string {
 		return "Read"
 	case MsgReadResp:
 		return "ReadResp"
+	case MsgPreVote:
+		return "PreVote"
+	case MsgPreVoteResp:
+		return "PreVoteResp"
 	default:
 		return "Unknown"
 	}
