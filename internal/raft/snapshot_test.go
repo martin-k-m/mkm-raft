@@ -37,11 +37,11 @@ func TestCompactKeepsIndexArithmeticIntact(t *testing.T) {
 	if got := l.at(4); got.Index != 4 || got.Term != 2 {
 		t.Fatalf("at(4) = %+v, want {Term:2 Index:4}", got)
 	}
-	if got := l.slice(3); len(got) != 2 || got[0].Index != 4 || got[1].Index != 5 {
+	if got := l.slice(3, defaultMaxMessage); len(got) != 2 || got[0].Index != 4 || got[1].Index != 5 {
 		t.Fatalf("slice(3) = %+v, want indices 4 and 5", got)
 	}
 	// Below the compaction point there is nothing to send.
-	if got := l.slice(1); got != nil {
+	if got := l.slice(1, defaultMaxMessage); got != nil {
 		t.Fatalf("slice(1) = %+v, want nil below the snapshot", got)
 	}
 }

@@ -66,10 +66,10 @@ type Node struct {
 	// match is the highest index known replicated on that follower.
 	next  map[uint64]uint64
 	match map[uint64]uint64
-	// snapSent is the index of a snapshot sent to a follower and not yet
-	// acknowledged. Until it is, or until the next heartbeat, that follower is
-	// sent no more entries or snapshots.
-	snapSent map[uint64]uint64
+	// held is the last index of a snapshot or a large message sent to a follower
+	// and not yet acknowledged. Until it is, or until the next heartbeat, that
+	// follower is sent no more entries or snapshots.
+	held map[uint64]uint64
 
 	// Leader read state; see read.go. Rounds are numbered for the life of the
 	// process, so an answer from an earlier term never fits a later round.
@@ -94,6 +94,8 @@ type Node struct {
 	heartbeatTimeout int
 	rng              func(int) int // returns a value in [0, n); injected for determinism
 
+	maxMessage int // see Config.MaxMessage
+
 	msgs []Message // outbound queue, drained by ReadMessages
 }
 
@@ -110,7 +112,13 @@ type Config struct {
 	ElectionTick  int
 	HeartbeatTick int
 	Rand          func(int) int
+
+	// MaxMessage limits the size of the entries in one MsgApp, in bytes. A single
+	// larger entry still goes, alone. Zero means defaultMaxMessage.
+	MaxMessage int
 }
+
+const defaultMaxMessage = 1 << 20
 
 // New builds a Node in the follower state at term 0 with an empty log.
 func New(c Config) *Node {
@@ -139,11 +147,14 @@ func New(c Config) *Node {
 		votes:            map[uint64]bool{},
 		next:             map[uint64]uint64{},
 		match:            map[uint64]uint64{},
-		snapSent:         map[uint64]uint64{},
+		held:             map[uint64]uint64{},
 		readAck:          map[uint64]uint64{},
 		baseElection:     c.ElectionTick,
 		heartbeatTimeout: c.HeartbeatTick,
 		rng:              rng,
+	}
+	if n.maxMessage = c.MaxMessage; n.maxMessage == 0 {
+		n.maxMessage = defaultMaxMessage
 	}
 	n.resetElectionTimeout()
 	return n
@@ -278,7 +289,7 @@ func (n *Node) recomputeConfig() {
 		if _, ok := n.next[id]; !ok || !slices.Contains(before, id) {
 			n.next[id] = n.log.lastIndex() + 1
 			n.match[id] = 0
-			delete(n.snapSent, id)
+			delete(n.held, id)
 		}
 	}
 }
@@ -294,9 +305,9 @@ func (n *Node) Tick() {
 	case Leader:
 		if n.elapsed >= n.heartbeatTimeout {
 			n.elapsed = 0
-			clear(n.snapSent) // a snapshot may have been lost: send it again
+			clear(n.held) // it may have been lost: send it again
 			n.broadcastAppend()
-			n.heartbeatDuringSnapshot()
+			n.heartbeatHeld()
 			n.resendReadRound()
 		}
 		n.tickTransfer()
@@ -396,7 +407,7 @@ func (n *Node) becomeLeader() {
 	n.transferee = None
 	n.next = map[uint64]uint64{}
 	n.match = map[uint64]uint64{}
-	n.snapSent = map[uint64]uint64{}
+	n.held = map[uint64]uint64{}
 	n.termStart = n.log.lastIndex() + 1
 	n.readConfirmed, n.readWanted = n.readSent, false
 	n.readAck = map[uint64]uint64{}
@@ -687,6 +698,9 @@ func (n *Node) stepAppendResp(m Message) {
 		} else if n.next[m.From] > 1 {
 			n.next[m.From]--
 		}
+		if n.next[m.From] > n.log.offset() {
+			delete(n.held, m.From) // entries were refused, so others have to go
+		}
 		n.sendAppend(m.From)
 		return
 	}
@@ -696,12 +710,14 @@ func (n *Node) stepAppendResp(m Message) {
 	// a leader that had compacted since then sent a snapshot in place of entries
 	// the follower was waiting for. See docs/BUGS.md §20.
 	n.match[m.From] = max(n.match[m.From], m.Match)
-	n.next[m.From] = n.match[m.From] + 1
+	// Never backwards: the answer to a plain heartbeat confirms nothing new, and
+	// only a rejection says that next was too high.
+	n.next[m.From] = max(n.next[m.From], n.match[m.From]+1)
 	n.maybeCommit()
-	// Entries appended while a snapshot was on its way were held back. This is
+	// Entries after a snapshot or a large message were held back. This is
 	// the only thing that sends them before the next heartbeat.
-	if at := n.snapSent[m.From]; n.role == Leader && at != 0 && m.Match >= at {
-		delete(n.snapSent, m.From)
+	if at := n.held[m.From]; n.role == Leader && at != 0 && m.Match >= at {
+		delete(n.held, m.From)
 		n.sendAppend(m.From)
 	}
 	if m.From == n.transferee {
@@ -742,14 +758,14 @@ func (n *Node) broadcastAppend() {
 	}
 }
 
-// heartbeatDuringSnapshot keeps a follower quiet while a snapshot is on its way.
-// A large one takes longer than an election timeout, and a follower that hears
-// nothing meanwhile starts an election. That makes the term of the snapshot an
-// old one, so it is refused on arrival, and the next one goes the same way. The
+// heartbeatHeld keeps a follower quiet while a snapshot or a large message is on
+// its way. That can take longer than an election timeout, and a follower that
+// hears nothing meanwhile starts an election. What it was being sent then has an
+// old term, so it is refused on arrival, and the next one goes the same way. The
 // message claims nothing: every log agrees at index 0.
-func (n *Node) heartbeatDuringSnapshot() {
+func (n *Node) heartbeatHeld() {
 	for _, id := range n.config.Replicas() {
-		if n.snapSent[id] != 0 {
+		if n.held[id] != 0 {
 			n.send(Message{Type: MsgApp, To: id, Term: n.term})
 		}
 	}
@@ -763,26 +779,31 @@ func (n *Node) sendAppend(to uint64) {
 	if n.next[to] == 0 {
 		n.next[to] = n.log.lastIndex() + 1
 	}
-	if n.snapSent[to] != 0 {
+	if n.held[to] != 0 {
 		return // stepAppendResp continues from here, or Tick tries again
 	}
 	prev := n.next[to] - 1
 	// The entries this follower needs start below the compaction point, so they
 	// no longer exist to send. A snapshot is the only way it can catch up.
 	if prev < n.log.offset() && n.snap != nil {
-		n.snapSent[to] = n.snap.Index
+		n.held[to] = n.snap.Index
 		n.send(Message{Type: MsgSnap, To: to, Term: n.term, Snap: n.snap})
 		return
 	}
-	n.send(Message{
+	m := Message{
 		Type:     MsgApp,
 		To:       to,
 		Term:     n.term,
 		LogIndex: prev,
 		LogTerm:  n.log.term(prev),
-		Entries:  n.log.slice(prev),
+		Entries:  n.log.slice(prev, n.maxMessage),
 		Commit:   n.log.committed,
-	})
+	}
+	last := prev + uint64(len(m.Entries))
+	if last < n.log.lastIndex() || m.Bulk() {
+		n.held[to] = last
+	}
+	n.send(m)
 }
 
 func (n *Node) send(m Message) {

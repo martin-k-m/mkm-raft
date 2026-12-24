@@ -833,6 +833,23 @@ connection each, and all but one of those were never closed.
 
 **Fix:** at most 256 unanswered messages per peer, one connection, and a timeout.
 
+## 26. A long log over a slow link never arrived
+
+§24 with log compaction off, which is the default. A node that was far behind was
+sent every entry it lacked in one message, again on each heartbeat and each write.
+Behind that queue it heard no heartbeat in time, so it started elections, and the
+entries arrived with an old term. With 4 MB to catch up on, a link that needs two
+seconds for it and clients writing: 134 elections in 20 seconds, and nothing
+applied.
+
+**Fix:** a message holds at most 1 MB of entries, or a single larger one. While a
+message of over 64 KB is on its way, or one that was cut short, that follower gets
+heartbeats only, and its answer brings the next piece. Large messages use the
+connection snapshots have, and a second copy of one still on its way is dropped.
+Smaller messages go as before. The answer to a heartbeat also used to send the
+leader back to the start of a follower's log; it no longer moves it backwards.
+Pinned by `internal/raft/pieces_test.go` and `internal/server/slow_link_test.go`.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability

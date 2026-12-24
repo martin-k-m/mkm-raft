@@ -177,17 +177,24 @@ func (l *raftLog) commitTo(i uint64) {
 	}
 }
 
-// slice returns the entries with index in (from, lastIndex], i.e. everything
-// after index `from`. Used by a leader to build the Entries of an AppendEntries.
+// maxEntries limits a message of tiny entries, whose size is not in their data.
+const maxEntries = 16 << 10
+
+// slice returns the entries after index `from`, up to limit bytes of data but at
+// least one. Used by a leader to build the Entries of an AppendEntries.
 // A `from` below the snapshot returns nothing, because those entries are gone;
 // the caller checks that first and sends a snapshot instead.
-func (l *raftLog) slice(from uint64) []Entry {
+func (l *raftLog) slice(from uint64, limit int) []Entry {
 	if from < l.offset() || from >= l.lastIndex() {
 		return nil
 	}
-	out := make([]Entry, l.lastIndex()-from)
-	copy(out, l.entries[from-l.offset()+1:])
-	return out
+	rest := l.entries[from-l.offset()+1:]
+	n, size := 1, len(rest[0].Data)
+	for n < len(rest) && size+len(rest[n].Data) <= limit && n < maxEntries {
+		size += len(rest[n].Data)
+		n++
+	}
+	return append([]Entry(nil), rest[:n]...)
 }
 
 // compact discards every entry at or below index i, leaving a sentinel that

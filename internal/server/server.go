@@ -64,6 +64,8 @@ type Config struct {
 	// fs replaces the disk under the log and snapshot. Tests only: the crash
 	// simulator uses it to cut power between two writes. Nil means the real one.
 	fs storage.FS
+	// maxMessage is raft.Config.MaxMessage. Tests only.
+	maxMessage int
 }
 
 // defaultMaxBatch bounds a single fsync's worth of proposals. The ceiling
@@ -280,7 +282,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
-	node := raft.New(raft.Config{ID: cfg.ID, Peers: cfg.Peers, ElectionTick: cfg.ElectionTick, HeartbeatTick: cfg.HeartbeatTick})
+	node := raft.New(raft.Config{ID: cfg.ID, Peers: cfg.Peers, ElectionTick: cfg.ElectionTick, HeartbeatTick: cfg.HeartbeatTick, MaxMessage: cfg.maxMessage})
 	machine := fsm.New()
 	var applied uint64
 	// The snapshot goes in before the log replay: it establishes where the log
