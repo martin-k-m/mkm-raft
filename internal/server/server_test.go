@@ -186,15 +186,7 @@ func TestPutThenGetAcrossTheCluster(t *testing.T) {
 
 func TestProposeOnAFollowerIsRejectedWithALeaderHint(t *testing.T) {
 	servers := cluster(t, 3, 19120)
-	leader := awaitLeader(t, servers, 5*time.Second)
-
-	var follower *Server
-	for _, s := range servers {
-		if s != leader {
-			follower = s
-			break
-		}
-	}
+	awaitLeader(t, servers, 5*time.Second)
 
 	// The hint has to name *a* leader this follower has heard from, not
 	// specifically the one awaitLeader happened to see, and the follower has
@@ -206,7 +198,25 @@ func TestProposeOnAFollowerIsRejectedWithALeaderHint(t *testing.T) {
 	// the redirect; either way it fails a few times in a hundred runs.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
+		// Asked again each time, because the last one may have been elected.
+		var follower *Server
+		for _, s := range servers {
+			if s.Status().Role == raft.Follower {
+				follower = s
+				break
+			}
+		}
+		if follower == nil {
+			t.Fatal("no node is a follower")
+		}
+		term := follower.Status().Term
 		ok, hint, err := follower.Propose(fsm.EncodePut([]byte("x"), []byte("1")))
+		if follower.Status().Term != term {
+			if time.Now().After(deadline) {
+				t.Fatal("the term never stopped changing")
+			}
+			continue // an election got in between; this proves nothing
+		}
 		if err != nil {
 			t.Fatalf("Propose: %v", err)
 		}
