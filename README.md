@@ -6,7 +6,7 @@ The project used to be named quorum. The command, the Go module and the dashboar
 
 [![CI](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml/badge.svg)](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml)
 
-**Measured:** 200 randomized schedules over real sockets, with partitions, a lossy network and node restarts, 0 violations (nightly soak, 24 December 2026). That soak stops nodes cleanly and never cuts power. A separate crash simulator does, on a simulated disk and network: 20,000 schedules, 366,424 power cuts and 157,019 process crashes, 0 violations (CI, 24 December 2026). [All results](#how-it-was-tested).
+**Measured:** 200 randomized schedules over real sockets, with partitions, a lossy network and node restarts, 0 violations (nightly soak, 24 December 2026). That soak stops nodes cleanly and never cuts power. A separate crash simulator does, on a simulated disk and network: 20,000 schedules, 366,951 power cuts and 157,291 process crashes, 0 violations (CI, 24 December 2026). [All results](#how-it-was-tested).
 
 <img src="docs/img/dashboard.png" width="640" alt="The cluster dashboard: node 3 is stopped, node 2 leads term 2, and a write has committed on the two remaining nodes">
 
@@ -179,9 +179,9 @@ The design and the choices with a real alternative are in [docs/DESIGN.md](docs/
 | 3 nodes, one cut off mid-run | 25 schedules, 3,003 operations, 0 violations | Every pull request and push to main |
 | Membership changes during a partition | 15 schedules, 2,410 operations, 0 violations | Every pull request and push to main |
 | Log compaction on | 10 schedules, 1,201 operations, 0 violations | Every pull request and push to main |
-| Soak: 3 and 5 nodes, random partitions, lossy network, nodes stopped and restarted (no power cuts) | 200 schedules, 48,142 operations, 0 violations | Nightly. Figures from a run started by hand on 24 December 2026 |
+| Soak: 3 and 5 nodes, random partitions, lossy network, nodes stopped and restarted (no power cuts) | 200 schedules, 48,139 operations, 0 violations | Nightly. Figures from a run started by hand on 24 December 2026 |
 | A node stopped and restarted while a membership change is in flight | 40 schedules, 6,400 operations, 0 violations | Nightly. Figures from a run started by hand on 24 December 2026 |
-| [Crash simulator](#snapshots-and-power-cuts): power cuts and process crashes between disk operations | 20,000 schedules, 366,424 power cuts, 157,019 process crashes, 0 violations. A run of 200,000 also had 0 | Every pull request and push to main; 200,000 nightly |
+| [Crash simulator](#snapshots-and-power-cuts): power cuts and process crashes between disk operations | 20,000 schedules, 366,951 power cuts, 157,291 process crashes, 0 violations. A run of 200,000 also had 0 | Every pull request and push to main; 200,000 nightly |
 | Torn log | The log is cut at every byte offset. Recovery always gives a clean prefix | Every pull request and push to main |
 | Dashboard | 24 Go tests (with Postgres) and 16 web tests pass | Every pull request and push to main |
 
