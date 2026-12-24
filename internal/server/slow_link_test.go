@@ -94,10 +94,8 @@ func TestSnapshotOverASlowLinkStillInstalls(t *testing.T) { catchUpOverASlowLink
 
 // The same with compaction off, which is the default. The missing entries travel
 // in one message, sent again on every heartbeat and every write, so the follower
-// hears nothing for longer than an election timeout. The answer is a limit on the
-// size of a message and on how many are on their way.
+// hears nothing for longer than an election timeout.
 func TestLogOverASlowLinkStillArrives(t *testing.T) {
-	skipUnlessOpen(t)
 	catchUpOverASlowLink(t, 20980, 0)
 }
 
@@ -129,13 +127,30 @@ func catchUpOverASlowLink(t *testing.T, base int, threshold uint64) {
 	}
 	before := awaitLeader(t, two, 5*time.Second).Status().Term
 
+	target := awaitLeader(t, two, 5*time.Second).Status().Committed
+
+	// Clients keep writing meanwhile, and every write used to send it all again.
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+				two[i%2].Propose(fsm.EncodePut([]byte("small"), []byte("v")))
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+
 	third := start(3, real)
-	for end := time.Now().Add(20 * time.Second); third.Status().Applied < 15 && time.Now().Before(end); {
+	for end := time.Now().Add(20 * time.Second); third.Status().Applied < target && time.Now().Before(end); {
 		time.Sleep(20 * time.Millisecond)
 	}
 	st := third.Status()
-	t.Logf("third node: snapshot %d, applied %d, and %d elections", st.SnapshotIndex, st.Applied, max(st.Term, two[0].Status().Term)-before)
-	if st.Applied < 15 {
+	t.Logf("third node: snapshot %d, applied %d of %d, and %d elections", st.SnapshotIndex, st.Applied, target, max(st.Term, two[0].Status().Term)-before)
+	if st.Applied < target {
 		t.Fatal("the third node never caught up")
 	}
 }
