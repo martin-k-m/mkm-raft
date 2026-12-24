@@ -850,6 +850,12 @@ Smaller messages go as before. The answer to a heartbeat also used to send the
 leader back to the start of a follower's log; it no longer moves it backwards.
 Pinned by `internal/raft/pieces_test.go` and `internal/server/slow_link_test.go`.
 
+Sending pieces brought out a second problem, in about 1 of 2,000 simulated schedules
+with tiny messages. A leader sent nothing to a node being removed, although such a
+node may campaign until its removal commits. Two of them with different long logs
+took turns leading, each undoing what the other had sent, for as long as the
+simulator ran. The leader now keeps sending to them until the removal commits.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability

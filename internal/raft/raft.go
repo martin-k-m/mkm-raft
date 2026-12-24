@@ -38,6 +38,10 @@ type Node struct {
 	// a truncated log (a follower's conflicting tail being overwritten) and a
 	// restart automatically restore the right configuration too.
 	config Configuration
+	// departing are the voters that the latest membership entry, at configIndex,
+	// removes. They stay on the leader's mailing list until it commits.
+	departing   []uint64
+	configIndex uint64
 	// base is the configuration in force below the log's first membership
 	// entry: the bootstrap configuration until something is compacted, and
 	// thereafter the configuration the snapshot recorded. Compaction is what
@@ -263,7 +267,7 @@ func (n *Node) lastConfigIndex() uint64 {
 // rather than storing it is what makes a truncated entry un-apply for free.
 // See docs/DESIGN.md §10.1 for why append and not commit.
 func (n *Node) recomputeConfig() {
-	cfg := n.base
+	cfg, index := n.base, uint64(0)
 	for i := len(n.log.entries) - 1; i >= 1; i-- {
 		e := n.log.entries[i]
 		if e.Type != EntryConfChange {
@@ -275,11 +279,15 @@ func (n *Node) recomputeConfig() {
 			// way, continuing with the wrong membership is not safe.
 			panic("raft: undecodable configuration entry in the log: " + err.Error())
 		}
-		cfg = decoded
+		cfg, index = decoded, e.Index
 		break
 	}
 	before := n.config.Replicas()
 	n.config = cfg
+	n.departing, n.configIndex = nil, index
+	if index > n.log.committed {
+		n.departing = without(n.configAt(index-1).All(), append(cfg.Replicas(), n.id))
+	}
 	// Any node that just entered the configuration needs replication state,
 	// or a leader would not know where to start sending to it. Learners
 	// included: replicating to them is the entire point of the state. A node that
@@ -631,20 +639,11 @@ func (n *Node) maybeLeaveJoint() {
 		Voters:   normalize(n.config.Voters),
 		Learners: without(n.config.Learners, n.config.Voters),
 	}
-	departing := n.config.Replicas() // captured before the append changes n.config
 	n.appendOwn(Entry{
 		Term: n.term, Index: n.log.lastIndex() + 1,
 		Type: EntryConfChange, Data: EncodeConfiguration(final),
 	})
 	n.broadcastAppend()
-	// Tell the departing nodes too, as a courtesy: one that hears stops
-	// campaigning. Nothing requires it, and an unreachable one never hears,
-	// which is why Step's ignore-its-vote rule has to exist regardless.
-	for _, id := range departing {
-		if id != n.id && !final.IsVoter(id) {
-			n.sendAppend(id)
-		}
-	}
 }
 
 // tellRemoved sends one more AppendEntries to the nodes a configuration entry
@@ -746,11 +745,24 @@ func (n *Node) maybeCommit() {
 	}
 }
 
+// audience is every node the leader sends to: the replicas, and until their
+// removal commits the voters being removed. Those may still campaign (see
+// mayCampaign), and they do if they hear nothing. Two of them with different long
+// logs can then take turns leading, each undoing what the other had sent of its
+// log. They count toward no quorum of the new configuration, and one that cannot
+// be reached is why Step ignores the votes it asks for.
+func (n *Node) audience() []uint64 {
+	if n.configIndex > n.log.committed {
+		return append(n.config.Replicas(), n.departing...)
+	}
+	return n.config.Replicas()
+}
+
 func (n *Node) broadcastAppend() {
-	// Replicas, not All: a learner is caught up by exactly the same
+	// Learners too: a learner is caught up by exactly the same
 	// AppendEntries stream as a voter. What differs is that its acknowledgement
 	// is never counted, which is maybeCommit's job, not this one's.
-	for _, id := range n.config.Replicas() {
+	for _, id := range n.audience() {
 		if id == n.id {
 			continue
 		}
@@ -764,7 +776,7 @@ func (n *Node) broadcastAppend() {
 // old term, so it is refused on arrival, and the next one goes the same way. The
 // message claims nothing: every log agrees at index 0.
 func (n *Node) heartbeatHeld() {
-	for _, id := range n.config.Replicas() {
+	for _, id := range n.audience() {
 		if n.held[id] != 0 {
 			n.send(Message{Type: MsgApp, To: id, Term: n.term})
 		}
