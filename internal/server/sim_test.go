@@ -82,6 +82,7 @@ type simStats struct {
 	compactions, installs      int
 	crashes, crashesInRecovery int
 	crashesInInstall           int
+	processCrashes             int
 	membershipChanges          int
 	learners, transfers        int
 	cutDuring                  map[string]int
@@ -96,6 +97,7 @@ func (a *simStats) add(b simStats) {
 	a.crashes += b.crashes
 	a.crashesInRecovery += b.crashesInRecovery
 	a.crashesInInstall += b.crashesInInstall
+	a.processCrashes += b.processCrashes
 	a.membershipChanges += b.membershipChanges
 	a.learners += b.learners
 	a.transfers += b.transfers
@@ -119,6 +121,7 @@ type faultMix struct {
 	churn                 float64 // chance per tick of a membership change
 	replay                float64 // chance per tick that an old message arrives again
 	transfer              float64 // chance per tick of a leadership transfer
+	processOnly           float64 // chance that a crash spares the machine
 }
 
 func drawMix(rng *rand.Rand) faultMix {
@@ -134,6 +137,8 @@ func drawMix(rng *rand.Rand) faultMix {
 		churn:     0.005 + 0.055*rng.Float64(),
 		replay:    0.5 * rng.Float64(),
 		transfer:  0.02 * rng.Float64(),
+
+		processOnly: 0.6 * rng.Float64(),
 	}
 }
 
@@ -260,10 +265,17 @@ func (w *sim) recoverCut(n *simNode, installing, recovering bool) {
 	w.crash(n)
 }
 
+// crash stops a node. Usually the whole machine loses power. In some of them
+// only the process dies, and the node reads back writes that no fsync covers.
 func (w *sim) crash(n *simNode) {
-	w.stats.crashes++
 	n.srv, n.pending = nil, nil
-	n.disk.reboot()
+	if !w.healing && w.rng.Float64() < w.mix.processOnly {
+		w.stats.processCrashes++
+		n.disk.processDied()
+	} else {
+		w.stats.crashes++
+		n.disk.reboot()
+	}
 	n.upAt = w.tick + 1 + w.rng.Intn(60)
 }
 
@@ -904,7 +916,8 @@ func TestSimCrashSchedules(t *testing.T) {
 	t.Logf("sim: seeds %d-%d, %d schedules, %d with a violation", *simSeedBase, *simSeedBase+int64(*simSeeds)-1, total.seeds, failed)
 	t.Logf("sim: %d client operations (%d in doubt), %d compactions, %d snapshots installed, %d membership changes, %d learners added, %d leadership transfers",
 		total.ops, total.inDoubt, total.compactions, total.installs, total.membershipChanges, total.learners, total.transfers)
-	t.Logf("sim: %d power cuts, %d while installing a leader's snapshot, %d during recovery", total.crashes, total.crashesInInstall, total.crashesInRecovery)
+	t.Logf("sim: %d power cuts and %d process crashes, %d of them while installing a leader's snapshot, %d during recovery",
+		total.crashes, total.processCrashes, total.crashesInInstall, total.crashesInRecovery)
 	steps := make([]string, 0, len(total.cutDuring))
 	for k := range total.cutDuring {
 		steps = append(steps, k)
