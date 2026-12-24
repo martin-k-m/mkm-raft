@@ -267,17 +267,17 @@ The write numbers were measured with all nodes in one process on one Windows mac
 - Every `get` waits for one round trip to a majority. There is no lease read and no follower read.
 - Replication is not pipelined.
 - The peer protocol is `net/rpc` over plain TCP with no TLS and no authentication. Run it only on a network you control. See [SECURITY.md](SECURITY.md).
-- A request sent to a leader that has lost its majority waits until the majority returns or the node stops. The command line does not set a timeout.
+- A write sent to a leader that then loses its majority waits until that node hears from the cluster again or stops. A read is refused once the leader steps down, after one to two election timeouts. The command line does not set a timeout.
+- Nodes from before pre-vote do not answer it. While a majority of the cluster still runs such a version, an upgraded node cannot be elected.
 - The command line does not follow the leader hint. You retry.
-- No pre-vote and no check-quorum. A cut-off leader keeps calling itself leader, though its writes do not commit.
+- A leader that hears from no majority for one to two election timeouts steps down, so a network that loses 40% or more of all messages leaves the cluster without a leader more of the time than before. See [docs/DECISIONS.md](docs/DECISIONS.md) §10.
 - Log compaction is off by default. Without `-snapshot-threshold`, the log grows without bound and a restart replays all of it.
 - A snapshot travels to a follower in one message. Log entries travel in pieces of at most 1 MB, one at a time.
-- A node removed from the cluster that misses the news keeps starting elections. The others ignore it, but during the change itself it can depose the leader and stall requests for a while. A request already waiting on such a node waits until it hears or stops.
-- If messages to the leader are lost while its heartbeats still get out, the whole cluster stops serving for as long as that lasts. No other node starts an election. Check-quorum with pre-vote would fix it.
+- A node removed from the cluster that misses the news keeps asking whether it would win an election. The others ignore it. A request already waiting on such a node waits until it hears or stops.
 - A node that lost its disk must come back under a new id. Under its old id it has forgotten its votes and entries, and together with a node that was cut off all along it can overwrite committed entries. Nothing in the code checks this.
 - The crash simulator's disk is a model of what POSIX promises, with reads, writes, fsyncs and renames that can also fail. It does not model bit rot, and it replaces the network layer. On Windows, directories cannot be fsynced.
 - The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
-- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §26, which v0.1.0 does not have.
+- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §27, which v0.1.0 does not have.
 
 ## Related
 

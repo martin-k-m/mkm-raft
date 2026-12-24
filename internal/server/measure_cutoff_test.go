@@ -2,6 +2,8 @@ package server
 
 import (
 	"fmt"
+	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,12 +22,16 @@ import (
 // Deaf leader: what the other nodes send to the leader is dropped and what it
 // sends arrives. Timed: until a write succeeds, giving up after three seconds.
 //
-// Each trial is a fresh cluster.
+// Killed leader: the leader is stopped. Timed: until a write succeeds.
+//
+// Each trial is a fresh cluster, left alone for a random time of up to 300 ms
+// first. The nodes draw their timeouts from a fixed seed, so without that wait
+// every trial would repeat the same one.
 func TestMeasureCutOffNode(t *testing.T) {
 	requireMeasure(t)
 	for _, nodes := range []int{3, 5} {
 		t.Run(fmt.Sprintf("nodes=%d", nodes), func(t *testing.T) {
-			var gaps, recovered []time.Duration
+			var gaps, recovered, killed []time.Duration
 			elections, disturbed, never := 0, 0, 0
 			for range *electionTrials {
 				servers, leader, stop := cutOffCluster(t, nodes)
@@ -57,7 +63,17 @@ func TestMeasureCutOffNode(t *testing.T) {
 					never++
 				}
 				stop()
+
+				servers, leader, stop = cutOffCluster(t, nodes)
+				leader.Stop()
+				start = time.Now()
+				if !commitSoon(slices.DeleteFunc(slices.Clone(servers), func(s *Server) bool { return s == leader }), 10*time.Second) {
+					t.Fatal("no write within 10s of killing the leader")
+				}
+				killed = append(killed, time.Since(start))
+				stop()
 			}
+			summarize(t, fmt.Sprintf("killed leader until a write nodes=%d", nodes), killed)
 			t.Logf("rejoin nodes=%d: %d new leaders in %d trials, %d trials had one", nodes, elections, *electionTrials, disturbed)
 			summarize(t, fmt.Sprintf("rejoin longest gap between writes nodes=%d", nodes), gaps)
 			t.Logf("deaf leader nodes=%d: %d of %d trials had no write within 3s", nodes, never, *electionTrials)
@@ -71,6 +87,7 @@ func TestMeasureCutOffNode(t *testing.T) {
 func cutOffCluster(t *testing.T, nodes int) (servers []*Server, leader *Server, stop func()) {
 	servers = cluster(t, nodes, 24000+nodes*100)
 	putThroughLeader(t, servers, fsm.EncodePut([]byte("k"), []byte("v")), 10*time.Second)
+	time.Sleep(time.Duration(rand.Int63n(int64(300 * time.Millisecond))))
 	return servers, awaitLeader(t, servers, 5*time.Second), func() {
 		for _, s := range servers {
 			s.Stop()

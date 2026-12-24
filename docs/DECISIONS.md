@@ -329,12 +329,82 @@ too, so `ProposeConfChange` and `AddLearner` are refused for the same window.
 
 **`TimeoutNow` is obeyed only from the leader of the current term.** A former
 leader that was replaced while its `TimeoutNow` was in flight must not be able
-to pull a follower into a pointless election. There is no pre-vote or
-check-quorum in this implementation, so the target's vote request needs no
-special flag to be granted: nothing here refuses a vote because a leader was
-heard from recently.
+to pull a follower into a pointless election. The target skips the pre-vote (§10),
+because the leader itself asked for this election. Its vote request needs no special
+flag: only a pre-vote is refused because a leader was heard from recently.
 
 Still not done: `TransferLeadership` returns when the request is accepted, not
 when the target leads, so a caller that needs the outcome polls `Status`. And a
 leader is not transferred automatically before it removes itself; the operator
 runs `quorum transfer` first and the removal second.
+
+## 10. Nodes ask before an election, and a leader without a majority steps down
+
+Two rules from the Raft dissertation (§9.6 and §6.2). Neither is needed for safety.
+They decide who may disturb the cluster, and `internal/raft/prevote.go` has both.
+
+**Pre-vote.** A node whose election timer fires first asks the voters whether they
+would vote for it. They say no if its log is older than theirs, or if they heard from
+a leader within the shortest election timeout. Only a majority of yes starts an
+election. Asking changes no term, so a node that was cut off comes back in the term it
+left in and simply follows.
+
+**Check-quorum.** Once per election timeout the leader checks that a majority has
+answered it since the last check, a majority of both sets of voters during a
+membership change. If not, it stops leading.
+
+**Each needs the other.** Check-quorum alone replaces a leader that cannot receive, but
+that node would then depose every new leader, since its own vote requests still get
+out. Pre-vote alone would let such a leader keep the others quiet for ever, and make
+that worse, because they refuse to help anyone replace it.
+
+### What it changes, measured
+
+One laptop, all nodes in one process over loopback, 10 ms tick, so an election timeout
+of 100 to 190 ms. Old and new code took turns, two rounds of 20 trials each, every trial
+a fresh cluster. `TestMeasureCutOffNode` says exactly what is cut and timed. Ranges are
+the smallest and largest of the 40 trials, medians are given per round.
+
+| | Before | After |
+|---|---|---|
+| A follower comes back after 1 s cut off: trials with a new leader, 3 nodes | 40 of 40 | 0 of 40 |
+| The same, 5 nodes | 40 of 40 | 0 of 40 |
+| Longest gap between writes while it comes back, 3 nodes | 281 and 275 ms (140 to 486) | 2.5 and 5.4 ms (1.7 to 20) |
+| The same, 5 nodes | 214 and 208 ms (132 to 498) | 3.4 and 5.4 ms (2.4 to 19) |
+| The leader can send but not receive: time until a write, 3 nodes | none within 3 s, 40 of 40 | 285 and 279 ms (202 to 337) |
+| The same, 5 nodes | none within 3 s, 40 of 40 | 234 and 233 ms (181 to 297) |
+| The leader is stopped: time until a write, 3 nodes | 124 and 116 ms (84 to 180) | 122 and 123 ms (84 to 201) |
+| The same, 5 nodes | 111 and 110 ms (79 to 145) | 113 and 110 ms (85 to 126) |
+
+`quorum serve` uses a 100 ms tick, so expect about ten times these times there.
+
+### What it costs
+
+**A leader steps down sooner on a very bad network.** It used to stay leader without a
+majority, which was of no use but looked stable. With messages lost at random,
+simulated, 3 and 5 nodes, 100,000 ticks each (`TestMeasureElectionsUnderLoss`, the same
+numbers on every machine):
+
+| Messages lost | 3 nodes: no leader, before → after | New terms per 1,000 ticks | 5 nodes: no leader, before → after | New terms per 1,000 ticks |
+|---|---|---|---|---|
+| 5% | 0.03% → 0.00% | 0.17 → 0.00 | 0.02% → 0.00% | 0.15 → 0.00 |
+| 10% | 0.04% → 0.01% | 0.38 → 0.01 | 0.12% → 0.00% | 0.82 → 0.00 |
+| 20% | 0.74% → 0.21% | 2.79 → 0.13 | 1.67% → 0.01% | 5.17 → 0.01 |
+| 30% | 3.02% → 2.41% | 7.90 → 1.53 | 8.78% → 1.44% | 16.75 → 0.92 |
+| 40% | 10.27% → 14.20% | 18.48 → 7.91 | 28.61% → 15.27% | 37.10 → 8.37 |
+| 50% | 25.70% → 42.22% | 35.05 → 19.19 | 57.20% → 59.98% | 59.07 → 24.44 |
+
+"Before" counts a leader without a majority as a leader, which flatters it. A cluster of
+two voters is the most exposed, since it needs every node: one bad election timeout is
+enough.
+
+**Reads** still ask a majority each time and do not rely on either rule. What changes is
+a read on a leader that is cut off: it used to wait until the link came back, and is now
+refused after one to two election timeouts, so the client can ask elsewhere. A write
+there still waits, because its entry may yet commit.
+
+**An election takes one more round trip**, between the pre-vote and the vote. Over
+loopback that does not show in the times above. Between distant machines it will.
+
+**A mixed cluster.** Nodes from before this change ignore a pre-vote. While they are the
+majority, an upgraded node cannot be elected.

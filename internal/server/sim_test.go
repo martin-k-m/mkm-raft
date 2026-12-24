@@ -885,8 +885,8 @@ func (w *sim) leader() *simNode {
 }
 
 // finalRead asks the current leader for key until one read returns a value or
-// says the key is absent. A leader can still change after the cluster settled
-// (there is no pre-vote), so an error or a slow answer means asking again.
+// says the key is absent. A leader can still change after the cluster settled,
+// so an error or a slow answer means asking again.
 func (w *sim) finalRead(key string) bool {
 	for end := w.tick + simHealTicks; w.tick < end; {
 		n := w.leader()

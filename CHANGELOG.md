@@ -27,6 +27,10 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
+- A leader that could send but not receive stopped the whole cluster, and a node that
+  had been cut off deposed the leader when it came back. Nodes now ask before they
+  start an election (pre-vote), and a leader without a majority steps down
+  (check-quorum). See [docs/BUGS.md](docs/BUGS.md) §27.
 - With compaction off, a node far behind on a slow link never caught up and kept
   interrupting the cluster. See [docs/BUGS.md](docs/BUGS.md) §26.
 - A snapshot that took longer than an election timeout never installed, and a peer
