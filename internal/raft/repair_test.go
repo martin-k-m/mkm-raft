@@ -124,3 +124,84 @@ func TestARejectionFromAStrangerIsNotAnsweredFromAnImpossibleIndex(t *testing.T)
 		}
 	}
 }
+
+// Node 2 holds 100 entries from a leader that died before committing them. The
+// new leader has to get past them in a few round trips and not in a hundred.
+func TestALongConflictingTailIsRepairedQuickly(t *testing.T) {
+	net := newNetwork(t, 1, 2, 3)
+	tail := []Entry{{Term: 1, Index: 1}}
+	for i := uint64(2); i <= 101; i++ {
+		tail = append(tail, Entry{Term: 1, Index: i})
+	}
+	net.nodes[2].Restore(1, None, tail)
+	var own []Entry
+	for i := uint64(1); i <= 90; i++ {
+		own = append(own, Entry{Term: 2, Index: i})
+	}
+	net.nodes[1].Restore(2, None, own)
+	net.nodes[1].Step(Message{Type: MsgHup})
+
+	for round := 0; round < 12; round++ { // the election takes two of these
+		var batch []Message
+		for id := uint64(1); id <= 3; id++ {
+			batch = append(batch, net.nodes[id].ReadMessages()...)
+		}
+		net.deliver(batch...)
+	}
+	leader := net.nodes[1]
+	if got := net.nodes[2]; got.LastIndex() != leader.LastIndex() || got.log.lastTerm() != leader.log.lastTerm() {
+		t.Fatalf("node 2 still ends at %d (term %d), the leader at %d (term %d)", got.LastIndex(), got.log.lastTerm(), leader.LastIndex(), leader.log.lastTerm())
+	}
+}
+
+// Node 2 differs only in its last few entries. All of its log is from one term,
+// so going back a whole term would resend everything, here as a snapshot.
+func TestAShortConflictingTailResendsOnlyTheTail(t *testing.T) {
+	net := newNetwork(t, 1, 2, 3)
+	entries := func(from, to, term uint64) (out []Entry) {
+		for i := from; i <= to; i++ {
+			out = append(out, Entry{Term: term, Index: i})
+		}
+		return out
+	}
+	leader := net.nodes[1]
+	leader.RestoreSnapshot(&Snapshot{Index: 50, Term: 1, Config: leader.Config()})
+	leader.Restore(2, None, append(entries(51, 95, 1), entries(96, 97, 2)...))
+	net.nodes[2].Restore(1, None, entries(1, 100, 1))
+	net.isolate(3)
+
+	leader.Step(Message{Type: MsgHup})
+	sent := 0
+	for round := 0; round < 12; round++ {
+		out := leader.ReadMessages()
+		for _, m := range to(2, out) {
+			if m.Type == MsgSnap {
+				t.Fatal("a snapshot was sent to a node that needed three entries")
+			}
+			sent += len(m.Entries)
+		}
+		net.deliver(to(2, out)...)
+		net.deliver(net.nodes[2].ReadMessages()...)
+	}
+	if got := net.nodes[2]; got.LastIndex() != 98 || got.log.lastTerm() != 3 {
+		t.Fatalf("node 2 ends at %d (term %d), want 98 (term 3)", got.LastIndex(), got.log.lastTerm())
+	}
+	if sent > 6 {
+		t.Fatalf("%d entries sent to replace a tail of three", sent)
+	}
+}
+
+func TestALateRejectionDoesNotRewindAFollower(t *testing.T) {
+	net := newNetwork(t, 1, 2, 3)
+	net.campaign(1)
+	net.propose(1, "a")
+	leader := net.nodes[1]
+	next := leader.next[2]
+	leader.Step(Message{Type: MsgAppResp, From: 2, Term: leader.Term(), Reject: true, Match: 0})
+	if leader.next[2] != next {
+		t.Fatalf("a late rejection moved node 2 from %d back to %d", next, leader.next[2])
+	}
+	if n := len(leader.ReadMessages()); n != 0 {
+		t.Fatalf("a late rejection was answered with %d messages", n)
+	}
+}

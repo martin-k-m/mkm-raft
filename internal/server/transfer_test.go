@@ -108,7 +108,7 @@ func TestProposalDuringATransferNamesTheTarget(t *testing.T) {
 	}
 	_, _, hint, err = leader.Get([]byte("k"))
 	if err == nil {
-		t.Fatal("Get during transfer answered; a read barrier cannot commit while proposals are refused")
+		t.Fatal("Get during transfer answered; it should name the target instead")
 	}
 	if hint != target && hint != raft.None {
 		t.Fatalf("Get during transfer: hint=%d want %d or none", hint, target)

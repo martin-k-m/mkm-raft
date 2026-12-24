@@ -59,9 +59,12 @@ After every event:
 - Every node that applies log index *i* applies the same entry there.
 - A node's map equals the map you get by applying entries 1 to its applied index.
 - At most one leader per term. At most one vote per node per term.
-- A node never restarts at a lower term than it has told others.
+- A node never restarts at a lower term than it has told others, or without a vote
+  it has given in its current term.
 - Its log has no gaps, and terms never go down along it.
 - No request is left waiting on an index that was already applied.
+- When a node answers a read, it has applied everything that any node had applied
+  when the read was asked.
 
 At the end of a run all faults heal, and then:
 
@@ -82,10 +85,11 @@ checker accepts either.
 
 `tools/planted_bugs.py` puts bugs back one at a time, in a copy of the
 repository, and runs the simulator on each. A bug the simulator does not report
-would mean a clean run says nothing about that kind of mistake. Four of them are
-out of its reach and only a unit test catches them: two need rare messages
-(`internal/raft/repair_test.go`), and two sit in the real disk code that the
-simulator replaces (`internal/storage/fs_test.go`).
+would mean a clean run says nothing about that kind of mistake. Some are
+out of its reach and only a unit test catches them, listed as `UNIT_TEST_ONLY` in
+that file: some need rare messages (`internal/raft/repair_test.go`), two sit in the real disk code that the
+simulator replaces (`internal/storage/fs_test.go`), and some only cost time
+(`internal/raft/stall_test.go`).
 
 A clean result can also be the simulator's own fault. It once wrote extra entries
 at the end of each run, which hid requests that were never answered

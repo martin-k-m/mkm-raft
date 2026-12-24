@@ -97,15 +97,11 @@ func (f *FSM) Apply(cmd []byte) error {
 // here can tell whether a newer write has committed elsewhere since the
 // caller's last Apply.
 //
-// server.Server does not call this directly from a client-facing Get;
-// server.Server.loop first commits a no-op "read barrier" entry through the
-// normal Propose path and only calls FSM.Get once THAT entry has applied,
-// which is what actually makes the read linearizable — see the getCh case in
-// server.Server.loop for why a local read alone isn't enough (a partitioned
-// node can still believe it's the leader and would otherwise answer with
-// data already stale relative to what the real majority has since
-// committed; internal/checker's chaos test in internal/server is what
-// caught it).
+// server.Server calls it only once a majority has confirmed that the node still
+// leads and everything committed by then has been applied; see server.Server.read.
+// A plain local read is not enough: a partitioned node can still believe it is
+// the leader and would answer with stale data. internal/checker's chaos test in
+// internal/server is what caught that (docs/BUGS.md §2).
 func (f *FSM) Get(key []byte) ([]byte, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()

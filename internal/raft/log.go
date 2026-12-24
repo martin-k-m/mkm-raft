@@ -121,6 +121,35 @@ func (l *raftLog) maybeAppend(prevIndex, prevTerm uint64, ents []Entry) (lastNew
 	return lastNew, true
 }
 
+// rejectHint tells the leader where to try next, after its entry at prev did not
+// match ours. If we do not reach prev, that is our last index. Otherwise term is
+// the one we hold at prev, and index is where the term before it ends. The leader
+// continues from its own last entry of that term if it has one, since every log
+// with entries of a term agrees up to where the shorter one leaves it, and from
+// index if it has none. Going back an entry at a time instead can take
+// so long that the leader is deposed before it is done.
+func (l *raftLog) rejectHint(prev uint64) (index, term uint64) {
+	if prev > l.lastIndex() {
+		return l.lastIndex(), 0
+	}
+	// Committed entries always match, so there is no reason to go below them.
+	t := l.term(prev)
+	for prev > l.committed && l.term(prev) == t {
+		prev--
+	}
+	return prev, t
+}
+
+// lastOfTerm is the index of the last entry of term t still known here, or 0.
+func (l *raftLog) lastOfTerm(t uint64) uint64 {
+	for i := len(l.entries) - 1; i >= 0 && l.entries[i].Term >= t; i-- {
+		if l.entries[i].Term == t {
+			return l.entries[i].Index
+		}
+	}
+	return 0
+}
+
 // splice writes ents into the log at their own indices, keeping any entry that
 // already agrees and dropping the tail from the first that does not. Every
 // entry must have Index > offset.

@@ -298,12 +298,11 @@ func TestMembershipSurvivesCompactionAcrossACluster(t *testing.T) {
 		return !st.Config.IsJoint() && len(st.Config.Voters) == 2
 	}, "a settled two-voter configuration")
 
+	// The two that are left may elect a new leader at any time on a slow machine.
 	for i := 0; i < 150; i++ {
-		if ok, _, err := leader.Propose(fsm.EncodePut([]byte(fmt.Sprintf("k%d", i)), []byte("v"))); err != nil || !ok {
-			t.Fatalf("Propose %d: ok=%v err=%v", i, ok, err)
-		}
+		putThroughLeader(t, servers, fsm.EncodePut([]byte(fmt.Sprintf("k%d", i)), []byte("v")), 5*time.Second)
 	}
-	st := leader.Status()
+	st := awaitLeader(t, servers, 5*time.Second).Status()
 	if st.SnapshotIndex == 0 {
 		t.Fatal("no snapshot was taken, so compaction is not under test here")
 	}

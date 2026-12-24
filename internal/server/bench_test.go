@@ -185,9 +185,8 @@ func BenchmarkWrite(b *testing.B) {
 }
 
 // BenchmarkLinearizableRead measures the read path. quorum has exactly one
-// read path and it is the linearizable one: Server.Get commits a no-op
-// through the log as a read barrier and only answers once that entry
-// applies. There is no lease read and no follower/stale read to compare
+// read path and it is the linearizable one: Server.Get answers
+// once a majority has confirmed that the node still leads. There is no lease read and no follower/stale read to compare
 // against, so there is deliberately no second benchmark here — see
 // docs/DECISIONS.md.
 func BenchmarkLinearizableRead(b *testing.B) {

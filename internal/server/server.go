@@ -88,6 +88,10 @@ func (c Config) validate() error {
 // leader — distinct from a completed read that simply found nothing.
 var errNotLeader = errors.New("server: not currently the leader")
 
+// errReadUnconfirmed: the read has no answer, which is not the same as finding
+// nothing.
+var errReadUnconfirmed = errors.New("server: read was not confirmed by a majority (this node lost leadership or stopped)")
+
 type proposeResult struct {
 	applied bool
 	leader  uint64
@@ -103,9 +107,9 @@ type getResult struct {
 	value  []byte
 	found  bool
 	leader uint64
-	// err is set when the read did not actually complete — the read-barrier
-	// entry was never committed (this node lost leadership, or the server
-	// stopped, before it did) — as opposed to a completed read that
+	// err is set when the read did not actually complete, because this node
+	// lost leadership or stopped before a majority confirmed that it still
+	// leads, as opposed to a completed read that
 	// genuinely found nothing. found=false with err=nil is a real answer;
 	// found=false with err!=nil is not an answer at all and must not be
 	// treated as one. See pendingEntry's doc for why this distinction is
@@ -116,6 +120,13 @@ type getResult struct {
 type getReq struct {
 	key  []byte
 	resp chan getResult
+}
+
+// pendingRead is a read waiting to be answered; see raft.Node.RequestRead for
+// what round and index mean. It is only good for the term it was asked in.
+type pendingRead struct {
+	getReq
+	round, index, term uint64
 }
 
 type confResult struct {
@@ -161,6 +172,7 @@ type Server struct {
 	onApply func(raft.Entry)
 
 	lastApplied uint64
+	reads       []pendingRead
 
 	inbox      chan raft.Message
 	proposeCh  chan proposeReq
@@ -402,12 +414,10 @@ func (s *Server) Propose(data []byte) (ok bool, leaderHint uint64, err error) {
 	return r.applied, r.leader, r.err
 }
 
-// Get reads a key, linearizably: it blocks behind a read barrier (see the
-// getCh case in loop) that only lets the read proceed once this node has
-// proven, via a real committed log entry, that it is still backed by a
-// majority. It returns an error if that barrier was never committed — this
-// node was not the leader, lost leadership before the barrier committed, or
-// the server stopped — in which case found/value carry no information and
+// Get reads a key, linearizably: it blocks until a majority has confirmed,
+// after the call began, that this node still leads (see read). It returns an
+// error if that never happened (this node was not the leader, lost leadership
+// first, or the server stopped), in which case found/value carry no information and
 // must not be treated as an answer; leaderHint, if nonzero, names who to ask
 // instead.
 func (s *Server) Get(key []byte) (value []byte, found bool, leaderHint uint64, err error) {
@@ -552,8 +562,8 @@ func (s *Server) snapshot() logSnapshot {
 	return logSnapshot{term: s.node.Term(), vote: s.node.VotedFor(), entries: append([]raft.Entry(nil), all[1:]...)}
 }
 
-// pendingEntry is what happens once the log index a Propose or read-barrier
-// Get appended to comes up for application, plus the term that entry was
+// pendingEntry is what happens once the log index a Propose or a membership
+// change appended to comes up for application, plus the term that entry was
 // proposed in — the only way to tell a genuine commit of THAT entry apart
 // from a completely different entry that later happens to land at the same
 // index.
@@ -565,11 +575,9 @@ func (s *Server) snapshot() logSnapshot {
 // and overwritten once it rejoins and hears from the real leader), the index
 // it appended at will eventually be reached again by lastApplied, now
 // holding somebody else's entry entirely. Resolving the original caller's
-// Propose or Get as if THAT commit were theirs — which a pending map keyed
+// Propose as if THAT commit were theirs — which a pending map keyed
 // on index alone would do — is a real correctness bug: a stranded Put could
-// report success for a write that was actually discarded, or a Get could
-// answer with a value that has no relationship to when it was called. Only
-// resolve as a genuine success when the entry actually found at that index
+// report success for a write that was actually discarded. Only resolve as a genuine success when the entry actually found at that index
 // still carries the term it was proposed in.
 type pendingEntry struct {
 	term uint64
@@ -588,7 +596,7 @@ func (s *Server) loop() {
 
 	// pending maps an appended entry's log index to what to do once THAT
 	// entry (verified by term — see pendingEntry) applies. Correct because
-	// both Propose and the read-barrier append exactly one entry per call,
+	// every call that registers here appends exactly one entry,
 	// so "the index the leader's log was at before appending, plus one" is
 	// exactly that entry's index.
 	pending := map[uint64]pendingEntry{}
@@ -598,6 +606,9 @@ func (s *Server) loop() {
 		case <-s.stopCh:
 			for _, pe := range pending {
 				pe.resolve(false)
+			}
+			for _, r := range s.reads {
+				r.resp <- getResult{err: errReadUnconfirmed}
 			}
 			return
 
@@ -612,7 +623,7 @@ func (s *Server) loop() {
 			// write and the same fsync. Under load this is the whole
 			// optimization: the cost of a write is one disk sync, and one sync
 			// can carry as many entries as have arrived. See docs/DECISIONS.md §4.
-			s.propose(s.drainProposals(req), pending)
+			s.propose(drain(s.proposeCh, req, s.maxBatch()), pending)
 
 		case req := <-s.learnerCh:
 			s.addLearner(req, pending)
@@ -624,7 +635,7 @@ func (s *Server) loop() {
 			s.transfer(req)
 
 		case req := <-s.getCh:
-			s.read(req, pending)
+			s.read(drain(s.getCh, req, s.maxBatch()))
 		}
 
 		s.settle(pending)
@@ -648,7 +659,7 @@ func (s *Server) deliver(m raft.Message) {
 
 // settle finishes an event: apply what committed, compact, publish.
 func (s *Server) settle(pending map[uint64]pendingEntry) {
-	resolved := s.applyCommitted(pending)
+	resolved := append(s.applyCommitted(pending), s.answerReads()...)
 	s.maybeCompact()
 	s.publishStatus()
 	// Resolved last, so a caller that returns from Propose or Get and then
@@ -733,42 +744,50 @@ func (s *Server) transfer(req transferReq) {
 	req.resp <- transferResult{leader: s.node.Lead(), err: err}
 }
 
-func (s *Server) read(req getReq, pending map[uint64]pendingEntry) {
+// read registers a batch of linearizable reads. None is answered from the map as
+// it is now: a leader cut off from the majority still believes it leads, and the
+// others may have moved on (docs/BUGS.md §2). Each waits until a majority has
+// said, after the read arrived, that this node still leads. One question to the
+// followers covers every read that is waiting, and nothing is written to the log.
+//
+// Like Propose it has no timeout of its own: behind a majority that never comes
+// back, the caller waits until this node stops or hears of a newer leader.
+func (s *Server) read(batch []getReq) {
 	if lead, ok := s.acceptingProposals(); !ok {
-		req.resp <- getResult{leader: lead, err: errNotLeader}
+		for _, r := range batch {
+			r.resp <- getResult{leader: lead, err: errNotLeader}
+		}
 		return
 	}
-	// A linearizable read barrier: propose a no-op entry (fsm.Apply already
-	// treats nil Data as a no-op, the same shape as the no-op a new leader
-	// appends on election, raft.Node.becomeLeader) and only read the state
-	// machine once THAT entry has committed and applied, rather than answering
-	// from whatever is in the fsm right now.
-	//
-	// This is what closes the gap fsm.FSM.Get's doc warns about: a leader that
-	// has lost contact with the majority (a network partition, most
-	// concretely) can still believe it is the leader and could answer a plain
-	// local read with data already stale relative to what the real majority has
-	// gone on to commit. internal/checker's chaos test caught exactly this once
-	// the fault window was widened enough to outlast an election. A no-op can
-	// only commit with a real majority behind it, so a partitioned leader's
-	// read never answers instead of answering wrong, the same fail-closed
-	// choice docs/DESIGN.md §1 makes for writes. The cost is real: every Get
-	// pays a full replication round trip and a durable log entry, and (like
-	// Propose) has no timeout of its own, so a caller stuck behind a
-	// permanently unreachable majority blocks forever.
-	before := s.snapshot()
-	term := s.node.Term()
-	idx := s.node.LastIndex() + 1
-	s.node.Step(raft.Message{Type: raft.MsgProp, Entries: []raft.Entry{{Data: nil}}})
-	s.afterStep(before)
-	pending[idx] = pendingEntry{term: term, resolve: func(applied bool) {
-		if !applied {
-			req.resp <- getResult{err: errors.New("server: read barrier was not seen to commit (this node lost leadership, stopped, or installed a snapshot over it)")}
-			return
+	round, index, _ := s.node.RequestRead()
+	for _, r := range batch {
+		s.reads = append(s.reads, pendingRead{getReq: r, round: round, index: index, term: s.node.Term()})
+	}
+	// Asking changes nothing that has to be on disk first.
+	s.sendQueued()
+}
+
+// answerReads returns, for the caller to send, the answer of every read that is
+// now safe to answer or never will be. It runs after applyCommitted, so the map
+// holds everything up to lastApplied.
+func (s *Server) answerReads() []func() {
+	var answers []func()
+	var waiting []pendingRead
+	for _, r := range s.reads {
+		var res getResult
+		switch {
+		case s.node.Role() != raft.Leader || s.node.Term() != r.term:
+			res.err = errReadUnconfirmed
+		case r.round > s.node.ReadConfirmed() || r.index > s.lastApplied:
+			waiting = append(waiting, r)
+			continue
+		default:
+			res.value, res.found = s.fsm.Get(r.key)
 		}
-		v, ok := s.fsm.Get(req.key)
-		req.resp <- getResult{value: v, found: ok}
-	}}
+		answers = append(answers, func() { r.resp <- res })
+	}
+	s.reads = waiting
+	return answers
 }
 
 // acceptingProposals reports whether this node will append a client entry
@@ -788,19 +807,21 @@ func (s *Server) acceptingProposals() (leaderHint uint64, ok bool) {
 	return 0, true
 }
 
-// drainProposals returns first plus every proposal already queued on the
-// channel, up to the batch cap. It never blocks: the default case is what makes
-// this "take what is here" rather than "wait for more".
-func (s *Server) drainProposals(first proposeReq) []proposeReq {
-	max := s.cfg.MaxBatchSize
-	if max <= 0 {
-		max = defaultMaxBatch
+func (s *Server) maxBatch() int {
+	if s.cfg.MaxBatchSize > 0 {
+		return s.cfg.MaxBatchSize
 	}
-	batch := make([]proposeReq, 1, max)
-	batch[0] = first
-	for len(batch) < max {
+	return defaultMaxBatch
+}
+
+// drain returns first plus every request already queued on the channel, up to
+// limit. It never blocks: the default case is what makes this "take what is
+// here" rather than "wait for more".
+func drain[T any](ch <-chan T, first T, limit int) []T {
+	batch := []T{first}
+	for len(batch) < limit {
 		select {
-		case r := <-s.proposeCh:
+		case r := <-ch:
 			batch = append(batch, r)
 		default:
 			return batch
@@ -854,6 +875,10 @@ func (s *Server) afterStep(before logSnapshot) {
 		}
 	}
 
+	s.sendQueued()
+}
+
+func (s *Server) sendQueued() {
 	for _, m := range s.node.ReadMessages() {
 		s.send(m)
 	}
@@ -861,12 +886,9 @@ func (s *Server) afterStep(before logSnapshot) {
 
 // applyCommitted advances the state machine up to the node's current commit
 // index and returns, rather than runs, the resolver of any Propose or
-// read-barrier Get whose entry just landed. The caller runs them after
-// publishing Status, so that a caller waking up from Propose or Get cannot
-// read a Status older than the entry it was waiting for
-// — for a Get this is the moment its answer is read from the fsm, since only
-// now is it guaranteed to reflect everything committed as of when the read
-// began (see the getCh case in loop for why). See pendingEntry for why a
+// membership change whose entry just landed. The caller runs them after
+// publishing Status, so that a caller waking up from Propose cannot
+// read a Status older than the entry it was waiting for. See pendingEntry for why a
 // term check gates every resolution: the index alone is not enough proof
 // that the entry now at it is the one the caller actually appended.
 func (s *Server) applyCommitted(pending map[uint64]pendingEntry) []func() {
@@ -1039,8 +1061,8 @@ type GetReply struct {
 	Err        string
 }
 
-// Get is the client-facing read RPC: linearizable, via Server.Get's read
-// barrier. Err is set exactly when Found/Value carry no information — see
+// Get is the client-facing read RPC: linearizable, see Server.Get.
+// Err is set exactly when Found/Value carry no information — see
 // Server.Get's doc for what that covers.
 func (f *rpcFacade) Get(args GetArgs, reply *GetReply) error {
 	s := (*Server)(f)
@@ -1086,6 +1108,16 @@ func (f *rpcFacade) ChangeMembership(args ChangeMembershipArgs, reply *ChangeMem
 	if err != nil {
 		reply.Err = err.Error()
 	}
+	return nil
+}
+
+type SlowestSyncArgs struct{}
+type SlowestSyncReply struct{ Took time.Duration }
+
+// SlowestSync reports this node's slowest disk sync since the last call. The
+// demo asks it, to tell a slow disk from a slow cluster.
+func (f *rpcFacade) SlowestSync(args SlowestSyncArgs, reply *SlowestSyncReply) error {
+	reply.Took = (*Server)(f).store.SlowestSync()
 	return nil
 }
 

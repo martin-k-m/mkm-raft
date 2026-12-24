@@ -14,10 +14,23 @@ milestones are done, and they ship together as 0.1.0.
 
 - `go run ./cmd/demo` runs a cluster as real processes, kills and restarts the
   leader, checks that no acknowledged write was lost, and measures throughput,
-  latency and memory.
+  latency, memory and the slowest disk sync.
+
+### Changed
+
+- Reads no longer write a log entry. The leader confirms with a majority that it
+  still leads, once for all waiting reads. 3 nodes on loopback, 64 clients: 525
+  reads/s with one log entry and fsync per read, 36,703 with batched `ReadIndex`.
+  Much of that is batching. A node running an older version does not answer the new
+  message, so upgrade a majority before relying on reads. See
+  [docs/DECISIONS.md](docs/DECISIONS.md) §3.
 
 ### Fixed
 
+- With snapshots on, a write could wait for the next heartbeat while every node
+  was idle. See [docs/BUGS.md](docs/BUGS.md) §20.
+- A leader repairs a long conflicting log a term at a time, not an entry at a time.
+  See [docs/BUGS.md](docs/BUGS.md) §21.
 - One malformed command sent to the RPC port was committed and then stopped every
   node, again on each restart. It is now refused before it enters the log, and
   one already in a log is skipped. See [docs/BUGS.md](docs/BUGS.md) §19.

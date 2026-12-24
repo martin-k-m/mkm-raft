@@ -33,8 +33,8 @@ The whole suite, chaos runs included, finishes in well under a minute.
   covering it is missing.
 - **Nothing acknowledges before it is durable.** Term, vote and log entries are
   fsynced before the message that depends on them goes out.
-- **Reads go through the log.** `Server.Get` commits a no-op and answers only
-  once it applies. A local read is faster and is not linearizable; that
+- **Reads ask a majority first.** `Server.Get` answers only once a majority has
+  confirmed, after the read arrived, that the node still leads. A local read is faster and is not linearizable; that
   shortcut was already tried, and the checker found it stale under partition.
 - **Under a partition, refuse rather than diverge.** A minority side must fail
   closed. If a change lets it answer, it is a correctness regression however

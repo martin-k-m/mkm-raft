@@ -70,6 +70,15 @@ type simCall struct {
 	ok       bool // a read that returned a value, recorded in the history
 }
 
+// simAsk is a read on its way through a node.
+type simAsk struct {
+	node uint64
+	boot int
+	seen int // entries applied anywhere when the read was asked
+	resp chan getResult
+	out  chan getResult // nil for a background read
+}
+
 type appliedEntry struct {
 	term  uint64
 	kind  raft.EntryType
@@ -161,6 +170,7 @@ type sim struct {
 	badCommands bool // the test puts unreadable commands in the log on purpose
 
 	calls   []*simCall
+	asked   []simAsk
 	history []checker.Op
 
 	canon      []appliedEntry // canon[i] is the entry at log index i+1
@@ -244,6 +254,9 @@ func (w *sim) start(n *simNode) {
 	if term := srv.node.Term(); term < w.termShown[n.id] {
 		w.fail("node %d restarted at term %d after telling others it was at term %d", n.id, term, w.termShown[n.id])
 	}
+	if to, ok := w.votedFor[[2]uint64{n.id, srv.node.Term()}]; ok && srv.node.VotedFor() != to {
+		w.fail("node %d restarted without its vote for %d in term %d, and could vote again", n.id, to, srv.node.Term())
+	}
 	w.check(n)
 }
 
@@ -295,6 +308,7 @@ func (w *sim) run(n *simNode, installing bool, event func(*Server)) {
 		w.stats.installs++
 	}
 	n.srv.settle(n.pending)
+	w.checkReads(n)
 	if n.srv.node.SnapshotIndex() > installed {
 		w.stats.compactions++
 	}
@@ -447,6 +461,37 @@ func (w *sim) check(n *simNode) {
 	}
 }
 
+func (w *sim) ask(n *simNode, key string, out chan getResult) {
+	resp := make(chan getResult, 1)
+	w.asked = append(w.asked, simAsk{n.id, n.boots, len(w.canon), resp, out})
+	w.run(n, false, func(s *Server) { s.read([]getReq{{key: []byte(key), resp: resp}}) })
+}
+
+// checkReads looks at each read the moment it is answered: the node must have
+// applied every entry that any node had applied when the read was asked. The
+// check on client histories sees a stale read only if one of the few recorded
+// clients wrote that key in between.
+func (w *sim) checkReads(n *simNode) {
+	kept := w.asked[:0]
+	for _, a := range w.asked {
+		if at := w.nodes[a.node]; at.srv == nil || at.boots != a.boot {
+			continue // its node went down, and the answer with it
+		}
+		if a.node != n.id || len(a.resp) == 0 {
+			kept = append(kept, a)
+			continue
+		}
+		r := <-a.resp
+		if r.err == nil && int(n.srv.lastApplied) < a.seen {
+			w.fail("stale read: node %d answered at index %d a read asked when index %d was applied", n.id, n.srv.lastApplied, a.seen)
+		}
+		if a.out != nil {
+			a.out <- r
+		}
+	}
+	w.asked = kept
+}
+
 // --- clients -----------------------------------------------------------------
 
 func (w *sim) up() []*simNode {
@@ -484,7 +529,7 @@ func (w *sim) submit(n *simNode, client int, op checker.Op) *simCall {
 	w.calls = append(w.calls, c)
 	if op.Type == checker.OpGet {
 		c.read = make(chan getResult, 1)
-		w.run(n, false, func(s *Server) { s.read(getReq{key: []byte(op.Key), resp: c.read}, n.pending) })
+		w.ask(n, op.Key, c.read)
 		return c
 	}
 	data := fsm.EncodePut([]byte(op.Key), op.Value)
@@ -641,13 +686,19 @@ func (w *sim) faults() {
 	}
 }
 
-// noise is background traffic: writes nobody waits for and the history does
-// not record. It fills logs quickly, so a partitioned leader builds up a long
-// tail that will have to be thrown away, and a cut-off follower falls behind
+// noise is background traffic: reads and writes nobody waits for and the history
+// does not record. The writes fill logs quickly, so a partitioned leader builds up
+// a long tail that will have to be thrown away, and a cut-off follower falls behind
 // the leader's snapshot. State machine safety still covers every one of them.
 func (w *sim) noise() {
 	for _, n := range w.up() {
-		if n.srv == nil || n.srv.node.Role() != raft.Leader || w.rng.Float64() > w.mix.noise {
+		if n.srv == nil || n.srv.node.Role() != raft.Leader {
+			continue
+		}
+		if len(w.asked) < 20 && w.rng.Float64() < 0.2 {
+			w.ask(n, "noise", nil)
+		}
+		if n.srv == nil || w.rng.Float64() > w.mix.noise {
 			continue
 		}
 		resp := make(chan proposeResult, 1)

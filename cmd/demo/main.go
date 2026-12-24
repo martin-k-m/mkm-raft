@@ -63,6 +63,8 @@ type membersReply struct {
 	Leader   uint64
 	Role     string
 }
+type slowestSyncArgs struct{}
+type slowestSyncReply struct{ Took time.Duration }
 type transferArgs struct{ To uint64 }
 type transferReply struct {
 	LeaderHint uint64
@@ -194,15 +196,15 @@ func run(ctx context.Context, n int, short bool) (err error) {
 
 	// 4. Throughput and latency.
 	fmt.Printf("\n%d byte values, %s per row, all reads and writes at the leader\n", valueSize, window)
-	fmt.Println("| op    | clients | per second |      p50 |      p99 |")
-	fmt.Println("|-------|--------:|-----------:|---------:|---------:|")
+	fmt.Println("| op    | clients | per second |      p50 |      p99 | slowest fsync |")
+	fmt.Println("|-------|--------:|-----------:|---------:|---------:|--------------:|")
 	for _, op := range []string{"write", "read"} {
 		for _, clients := range clientCounts {
 			r, err := c.measure(ctx, op == "read", clients, window)
 			if err != nil {
 				return err
 			}
-			fmt.Printf("| %-5s | %7d | %10.0f | %8s | %8s |", op, clients, r.rate, ms(r.p50), ms(r.p99))
+			fmt.Printf("| %-5s | %7d | %10.0f | %8s | %8s | %13s |", op, clients, r.rate, ms(r.p50), ms(r.p99), ms(r.slowestSync))
 			if r.failed > 0 {
 				fmt.Printf(" %d failed", r.failed)
 			}
@@ -627,6 +629,22 @@ type result struct {
 	rate     float64
 	p50, p99 time.Duration
 	failed   int
+	// slowestSync is the slowest disk sync on any node during the run. A node
+	// waits for it, so a p99 near this number means the disk, not the protocol.
+	slowestSync time.Duration
+}
+
+// slowestSync asks every node for its slowest disk sync since the last time.
+func (cl *client) slowestSync() (time.Duration, error) {
+	var worst time.Duration
+	for id := range cl.addrs {
+		var r slowestSyncReply
+		if err := cl.call(id, "Node.SlowestSync", slowestSyncArgs{}, &r); err != nil {
+			return 0, err
+		}
+		worst = max(worst, r.Took)
+	}
+	return worst, nil
 }
 
 // measure runs one kind of operation from some number of clients for window,
@@ -645,6 +663,9 @@ func (c *cluster) measure(ctx context.Context, read bool, clients int, window ti
 		}
 	}
 
+	if _, err := cl.slowestSync(); err != nil { // forget what came before
+		return result{}, err
+	}
 	var (
 		mu     sync.Mutex
 		lat    []time.Duration
@@ -701,12 +722,16 @@ func (c *cluster) measure(ctx context.Context, read bool, clients int, window ti
 	if len(lat) == 0 {
 		return result{}, errors.New("no operation succeeded while measuring")
 	}
+	slowest, err := cl.slowestSync()
+	if err != nil {
+		return result{}, err
+	}
 	sort.Slice(lat, func(i, j int) bool { return lat[i] < lat[j] })
 	// Nearest rank, as in internal/server/bench_test.go.
 	pct := func(p float64) time.Duration { return lat[min(int(p*float64(len(lat))), len(lat)-1)] }
 	return result{
 		rate: float64(len(lat)) / last.Sub(start).Seconds(),
-		p50:  pct(0.50), p99: pct(0.99), failed: failed,
+		p50:  pct(0.50), p99: pct(0.99), failed: failed, slowestSync: slowest,
 	}, nil
 }
 
