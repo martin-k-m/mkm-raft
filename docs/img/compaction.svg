@@ -22,12 +22,12 @@
 <circle cx="242.9" cy="227.1" r="3.5" fill="#c2410c"/>
 <circle cx="422.0" cy="99.5" r="3.5" fill="#c2410c"/>
 <text x="422.0" y="89.5" text-anchor="end" fill="#c2410c" font-weight="bold">30 MB</text>
-<polyline points="99.6,354.9 153.3,353.4 242.9,354.9 422.0,355.4" fill="none" stroke="#1d4ed8" stroke-width="2.5"/>
-<circle cx="99.6" cy="354.9" r="3.5" fill="#1d4ed8"/>
-<circle cx="153.3" cy="353.4" r="3.5" fill="#1d4ed8"/>
-<circle cx="242.9" cy="354.9" r="3.5" fill="#1d4ed8"/>
-<circle cx="422.0" cy="355.4" r="3.5" fill="#1d4ed8"/>
-<text x="422.0" y="345.4" text-anchor="end" fill="#1d4ed8" font-weight="bold">0.075 MB</text>
+<polyline points="99.6,354.7 153.3,355.2 242.9,353.9 422.0,354.4" fill="none" stroke="#1d4ed8" stroke-width="2.5"/>
+<circle cx="99.6" cy="354.7" r="3.5" fill="#1d4ed8"/>
+<circle cx="153.3" cy="355.2" r="3.5" fill="#1d4ed8"/>
+<circle cx="242.9" cy="353.9" r="3.5" fill="#1d4ed8"/>
+<circle cx="422.0" cy="354.4" r="3.5" fill="#1d4ed8"/>
+<text x="422.0" y="344.4" text-anchor="end" fill="#1d4ed8" font-weight="bold">0.19 MB</text>
 <text x="514" y="70" font-size="16" font-weight="bold">Time to load from disk on restart</text>
 <line x1="562" y1="356.0" x2="922" y2="356.0" stroke="#e3e3e3"/>
 <text x="554" y="360.0" text-anchor="end" fill="#555">0 ms</text>
@@ -46,16 +46,16 @@
 <text x="742.9" y="376" text-anchor="middle" fill="#555">50k</text>
 <text x="922.0" y="376" text-anchor="middle" fill="#555">100k</text>
 <text x="742.0" y="398" text-anchor="middle" fill="#555">writes since the node was created</text>
-<polyline points="599.6,332.7 653.3,298.6 742.9,247.8 922.0,141.6" fill="none" stroke="#c2410c" stroke-width="2.5"/>
-<circle cx="599.6" cy="332.7" r="3.5" fill="#c2410c"/>
-<circle cx="653.3" cy="298.6" r="3.5" fill="#c2410c"/>
-<circle cx="742.9" cy="247.8" r="3.5" fill="#c2410c"/>
-<circle cx="922.0" cy="141.6" r="3.5" fill="#c2410c"/>
-<text x="922.0" y="131.6" text-anchor="end" fill="#c2410c" font-weight="bold">82 ms</text>
-<polyline points="599.6,355.5 653.3,354.3 742.9,355.5 922.0,355.7" fill="none" stroke="#1d4ed8" stroke-width="2.5"/>
-<circle cx="599.6" cy="355.5" r="3.5" fill="#1d4ed8"/>
-<circle cx="653.3" cy="354.3" r="3.5" fill="#1d4ed8"/>
-<circle cx="742.9" cy="355.5" r="3.5" fill="#1d4ed8"/>
-<circle cx="922.0" cy="355.7" r="3.5" fill="#1d4ed8"/>
-<text x="922.0" y="345.7" text-anchor="end" fill="#1d4ed8" font-weight="bold">0.12 ms</text>
+<polyline points="599.6,324.2 653.3,295.9 742.9,237.7 922.0,132.1" fill="none" stroke="#c2410c" stroke-width="2.5"/>
+<circle cx="599.6" cy="324.2" r="3.5" fill="#c2410c"/>
+<circle cx="653.3" cy="295.9" r="3.5" fill="#c2410c"/>
+<circle cx="742.9" cy="237.7" r="3.5" fill="#c2410c"/>
+<circle cx="922.0" cy="132.1" r="3.5" fill="#c2410c"/>
+<text x="922.0" y="122.1" text-anchor="end" fill="#c2410c" font-weight="bold">86 ms</text>
+<polyline points="599.6,354.5 653.3,355.4 742.9,353.9 922.0,354.5" fill="none" stroke="#1d4ed8" stroke-width="2.5"/>
+<circle cx="599.6" cy="354.5" r="3.5" fill="#1d4ed8"/>
+<circle cx="653.3" cy="355.4" r="3.5" fill="#1d4ed8"/>
+<circle cx="742.9" cy="353.9" r="3.5" fill="#1d4ed8"/>
+<circle cx="922.0" cy="354.5" r="3.5" fill="#1d4ed8"/>
+<text x="922.0" y="344.5" text-anchor="end" fill="#1d4ed8" font-weight="bold">0.57 ms</text>
 </svg>
