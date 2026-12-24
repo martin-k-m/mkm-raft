@@ -45,6 +45,12 @@ jobs:
       - name: CLI smoke test
         run: "./quorum --help 2>&1 | grep -q '^usage: quorum'"
 
+      # Real processes on loopback: kill the leader, restart it, read every
+      # acknowledged write back. Its timings on a shared runner mean little.
+      - name: Demo (short)
+        run: go run ./cmd/demo -short
+        timeout-minutes: 5
+
   # Power cuts between disk operations, over the real server, storage and Raft
   # code. A failure names its seed; see EXPLAIN.md to rerun it.
   simulator:

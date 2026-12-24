@@ -8,6 +8,9 @@
 /data/
 /data*/
 
+# Left behind only if `go run ./cmd/demo` is killed with SIGKILL
+/demo-data-*/
+
 # Go test and coverage output
 *.test
 *.test.exe
