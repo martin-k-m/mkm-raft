@@ -124,3 +124,29 @@ func TestASingleVoterConfirmsItsOwnReads(t *testing.T) {
 		}
 	}
 }
+
+// During a membership change a read needs a majority of the old voters and a
+// majority of the new ones. A learner counts for neither and is not asked.
+func TestReadQuorumDuringAMembershipChange(t *testing.T) {
+	net := newNetwork(t, 1, 2, 3)
+	net.campaign(1)
+	leader := net.nodes[1]
+	leader.config = Configuration{Voters: []uint64{1, 4, 5}, Outgoing: []uint64{1, 2, 3}, Learners: []uint64{6}}
+
+	for _, order := range [][]uint64{{6, 4, 5, 2}, {6, 2, 3, 4}} { // the last one completes it
+		round, _, _ := leader.RequestRead()
+		asked := leader.ReadMessages()
+		if len(asked) != 4 || len(to(6, asked)) != 0 {
+			t.Fatalf("asked %v, want nodes 2 to 5", asked)
+		}
+		for i, id := range order {
+			if leader.ReadConfirmed() >= round {
+				t.Fatalf("confirmed by nodes %v", order[:i])
+			}
+			leader.Step(Message{Type: MsgReadResp, From: id, Term: leader.Term(), Read: round})
+		}
+		if leader.ReadConfirmed() != round {
+			t.Fatalf("not confirmed by nodes %v", order)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -68,6 +69,8 @@ func TestACutOffLeaderNeverAnswersARead(t *testing.T) {
 	}
 }
 
+var errRefused = errors.New("read refused")
+
 // Over real sockets: many readers at once get their own answers, and the log
 // does not grow.
 func TestConcurrentReadsWriteNothing(t *testing.T) {
@@ -87,8 +90,12 @@ func TestConcurrentReadsWriteNothing(t *testing.T) {
 			for j := 0; j < 20; j++ {
 				n := (i + j) % 8
 				v, found, _, err := leader.Get([]byte(fmt.Sprintf("read%d", n)))
-				if err != nil || !found || string(v) != fmt.Sprint(n) {
-					errs <- fmt.Errorf("read%d = %q, found=%v, err=%v", n, v, found, err)
+				if err != nil {
+					errs <- fmt.Errorf("read%d: %w: %v", n, errRefused, err)
+					return
+				}
+				if !found || string(v) != fmt.Sprint(n) {
+					errs <- fmt.Errorf("read%d = %q, found=%v", n, v, found)
 					return
 				}
 			}
@@ -97,11 +104,15 @@ func TestConcurrentReadsWriteNothing(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	after := leader.Status()
-	if after.Term != before.Term {
-		t.Skip("the leader changed while reading")
-	}
+	changed := after.Term != before.Term
 	for err := range errs {
-		t.Fatal(err)
+		// A wrong value is never excused. A refusal is, if the leader changed.
+		if !changed || !errors.Is(err, errRefused) {
+			t.Fatal(err)
+		}
+	}
+	if changed {
+		t.Skip("the leader changed while reading, so the log may have grown")
 	}
 	if after.LastIndex != before.LastIndex {
 		t.Fatalf("the log grew from %d to %d", before.LastIndex, after.LastIndex)
