@@ -156,7 +156,6 @@ type sim struct {
 	leaderOf   map[uint64]uint64    // term -> the node that led it
 	votedFor   map[[2]uint64]uint64 // {voter, term} -> candidate it told yes
 	termShown  map[uint64]uint64    // highest term each node has put on the wire
-	maxIndex   uint64
 	trace      uint64
 	violations []string
 	stats      simStats
@@ -389,7 +388,6 @@ func (w *sim) applied(n *simNode, e raft.Entry) {
 func (w *sim) check(n *simNode) {
 	s := n.srv
 	node := s.node
-	w.maxIndex = max(w.maxIndex, node.LastIndex())
 	n.kept = max(n.kept, node.Committed())
 
 	if node.Role() == raft.Leader {
@@ -657,12 +655,12 @@ func (w *sim) step() {
 }
 
 // settled returns the leader once every voter it knows of holds and has
-// applied everything in its log, past every index ever appended anywhere.
+// applied everything in its log.
 func (w *sim) settled() *simNode {
 	for _, n := range w.up() {
 		s := n.srv
 		cfg := s.node.Config()
-		if s.node.Role() != raft.Leader || cfg.IsJoint() || s.lastApplied < w.maxIndex || s.lastApplied != s.node.LastIndex() {
+		if s.node.Role() != raft.Leader || cfg.IsJoint() || s.lastApplied != s.node.LastIndex() {
 			continue
 		}
 		all := true
@@ -677,9 +675,9 @@ func (w *sim) settled() *simNode {
 	return nil
 }
 
-// drain heals every fault and waits for the cluster to agree. It writes filler
-// entries until the log is past every index a lost leader ever used, so that
-// every request still waiting on one of those indexes has to be answered.
+// drain heals every fault and waits for the cluster to agree. It writes nothing
+// itself. It used to push the log past every index a lost leader had used, which
+// hid requests that are only answered when somebody else happens to write.
 func (w *sim) drain() *simNode {
 	w.healing = true
 	clear(w.side)
@@ -697,13 +695,6 @@ func (w *sim) drain() *simNode {
 		w.poll()
 		if n := w.settled(); n != nil {
 			return n
-		}
-		for _, n := range w.up() {
-			if n.srv.node.Role() == raft.Leader && n.srv.lastApplied < w.maxIndex && i%2 == 0 {
-				resp := make(chan proposeResult, 1)
-				data := fsm.EncodePut([]byte("filler"), []byte("x"))
-				w.run(n, false, func(s *Server) { s.propose([]proposeReq{{data: data, resp: resp}}, n.pending) })
-			}
 		}
 	}
 	return nil
@@ -731,19 +722,21 @@ func (w *sim) runSchedule() {
 		return
 	}
 
-	// Read every key back: a lost write shows up here.
-	for k := 0; k < simKeys; k++ {
-		if !w.finalRead(fmt.Sprintf("k%d", k)) {
-			w.fail("no read of key k%d succeeded on a healed cluster", k)
-		}
-	}
-	// Requests still waiting get the same budget to be answered.
+	// Requests still waiting get a budget to be answered, before the reads below
+	// add entries that could answer them by accident.
 	for i := 0; i < simHealTicks && w.stuck() != nil; i++ {
 		w.step()
 		w.poll()
 	}
 	if c := w.stuck(); c != nil {
 		w.fail("a request to node %d, which stayed up, was never answered", c.node)
+	}
+
+	// Read every key back: a lost write shows up here.
+	for k := 0; k < simKeys; k++ {
+		if !w.finalRead(fmt.Sprintf("k%d", k)) {
+			w.fail("no read of key k%d succeeded on a healed cluster", k)
+		}
 	}
 	// A write still unanswered may have taken effect. Leaving it out of the
 	// history would make a later read of its value look impossible.
@@ -794,7 +787,9 @@ func (w *sim) finalRead(key string) bool {
 	return false
 }
 
-// stuck returns a request that a voter which never restarted has not answered.
+// stuck returns a request that a node which never restarted has not answered.
+// A removed node that was never told so may still be waiting; one that knows
+// has no reason to.
 func (w *sim) stuck() *simCall {
 	l := w.leader()
 	if l == nil {
@@ -803,7 +798,12 @@ func (w *sim) stuck() *simCall {
 	voters := l.srv.node.Config().Voters
 	for _, c := range w.calls {
 		n := w.nodes[c.node]
-		if !c.done && n.srv != nil && n.boots == c.boot && slices.Contains(voters, c.node) {
+		if c.done || n.srv == nil || n.boots != c.boot {
+			continue
+		}
+		node := n.srv.node
+		knowsItLeft := !node.ConfChangeInFlight() && !node.Config().IsVoter(c.node)
+		if slices.Contains(voters, c.node) || knowsItLeft {
 			return c
 		}
 	}
