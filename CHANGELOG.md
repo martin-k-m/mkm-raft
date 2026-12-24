@@ -10,6 +10,12 @@ milestones are done, and they ship together as 0.1.0.
 
 ## [Unreleased]
 
+### Added
+
+- `go run ./cmd/demo` runs a cluster as real processes, kills and restarts the
+  leader, checks that no acknowledged write was lost, and measures throughput,
+  latency and memory.
+
 ### Fixed
 
 - One malformed command sent to the RPC port was committed and then stopped every

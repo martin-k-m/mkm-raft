@@ -12,6 +12,47 @@ The project used to be named quorum. The command, the Go module and the dashboar
 
 *The dashboard after stopping the leader. The other two nodes elected a new one, and the next write still committed.*
 
+## Try it
+
+You need Go 1.24 or newer.
+
+```sh
+git clone https://github.com/martin-k-m/mkm-raft && cd mkm-raft
+go run ./cmd/demo
+```
+
+It starts three nodes as separate processes, writes and reads, kills the leader while clients write, restarts it, reads every acknowledged write back from it, and measures. Then it removes the processes and data. This is one real run, with snapshots on and the default 100 ms tick:
+
+```
+machine: Intel(R) Core(TM) Ultra 9 285H, 14 logical CPUs, linux/amd64 under WSL2, go1.26.8
+
+3 nodes running as 3 processes, snapshot every 1000 entries. Node 3 leads.
+put hello=world, get hello -> "world"
+
+kill -9 node 3 (the leader) while 8 clients write
+failover: 1816.4 ms until a write was acknowledged again (node 1 leads)
+restart node 3: it missed at least 1503 writes, so it needs a snapshot from the leader
+node 3 caught up and took the lead back in 293.7 ms
+read 1820 acknowledged writes back from node 3: 0 lost, 0 wrong
+
+128 byte values, 3s per row, all reads and writes at the leader
+| op    | clients | per second |      p50 |      p99 |
+|-------|--------:|-----------:|---------:|---------:|
+| write |       1 |        308 |   3.0 ms |   8.3 ms |
+| write |      16 |       1756 |   8.3 ms |  22.1 ms |
+| write |      64 |       6104 |   9.4 ms |  21.9 ms |
+| read  |       1 |        291 |   3.1 ms |   8.6 ms |
+| read  |      16 |        465 |  32.2 ms |  82.8 ms |
+| read  |      64 |        466 | 134.1 ms | 198.3 ms |
+
+resident memory: node 1 20 MiB, node 2 20 MiB, node 3 24 MiB
+
+One machine, loopback: no real network. All nodes share one disk.
+Done in 39s. Processes and data are removed.
+```
+
+These numbers are from one laptop over loopback, not a real network. Reads are much slower than writes under load because waiting writes share one disk sync and each read pays its own. `-nodes 5` runs five nodes. It is not a power cut test: the kill stops a process, not the disk. That is what the [crash simulator](#snapshots-and-power-cuts) is for.
+
 ## Run it
 
 You need Docker.
