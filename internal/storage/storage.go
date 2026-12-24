@@ -83,8 +83,8 @@ func OpenFS(fsys FS, path string) (*Storage, error) {
 func (s *Storage) SlowestSync() time.Duration { return time.Duration(s.slowest.Swap(0)) }
 
 // Recover replays every whole, checksum-valid record in file order, drops a
-// torn or corrupt trailing record left by a crash mid-write, and rewrites the
-// file to hold just that, ready to append to. It returns the most
+// torn or corrupt trailing record left by a crash mid-write, and positions
+// the file to append after the last good record. It returns the most
 // recently persisted term and vote (the zero value of each if none was ever
 // saved) and the log as of the last good record — a truncate record removes
 // entries from the in-progress result exactly as it did live, so the return
@@ -94,6 +94,18 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("storage: stat: %w", err)
 	}
+
+	// Every record is written back over itself before anyone relies on it. What is
+	// read here may never have reached the disk: a process that dies leaves its
+	// writes with the operating system. Syncing alone would not settle it, because
+	// after a failed fsync Linux treats the bytes as written, and reports the next
+	// fsync as fine. Writing them again makes it write them again. The bytes are the
+	// same, so being cut off in the middle changes nothing, and it takes no room and
+	// no rename, unlike a new file.
+	if _, err := s.f.Seek(0, 0); err != nil {
+		return 0, 0, nil, fmt.Errorf("storage: seek to the start of the log: %w", err)
+	}
+	var good []byte // whole records, not written back yet
 
 	var pos int64
 	for pos+8 <= size {
@@ -137,19 +149,34 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 			entries = entries[:cut]
 		}
 		pos += 8 + payloadLen
-	}
-
-	// Write it all to a new file before relying on it. What was just read may
-	// never have reached the disk: a process that dies leaves its writes with the
-	// operating system. Syncing this file again would not settle it, because after
-	// a failed fsync Linux drops the bytes and reports the next fsync as fine. The
-	// caller will ack entries and stand by votes on the strength of this return.
-	if size > 0 {
-		if err := s.Compact(0, term, vote, entries); err != nil {
-			return 0, 0, nil, fmt.Errorf("storage: rewrite recovered log: %w", err)
+		good = append(append(good, header...), payload...)
+		if len(good) >= 1<<20 {
+			if err := s.flushRewrite(&good); err != nil {
+				return 0, 0, nil, err
+			}
 		}
 	}
+
+	if err := s.flushRewrite(&good); err != nil {
+		return 0, 0, nil, err
+	}
+	if pos < size {
+		if err := s.f.Truncate(pos); err != nil {
+			return 0, 0, nil, fmt.Errorf("storage: truncate torn tail: %w", err)
+		}
+	}
+	if err := s.f.Sync(); err != nil {
+		return 0, 0, nil, fmt.Errorf("storage: fsync recovered log: %w", err)
+	}
 	return term, vote, entries, nil
+}
+
+func (s *Storage) flushRewrite(b *[]byte) error {
+	if _, err := s.f.Write(*b); err != nil {
+		return fmt.Errorf("storage: rewrite recovered log: %w", err)
+	}
+	*b = (*b)[:0]
+	return nil
 }
 
 // SaveState durably persists the current term and the vote cast in it. Must

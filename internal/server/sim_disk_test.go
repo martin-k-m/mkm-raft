@@ -266,10 +266,12 @@ func (f *simFile) put(b []byte) {
 
 func (f *simFile) Write(b []byte) (int, error) {
 	f.d.step("write", f.name, func() { f.put(b[:f.d.rng.Intn(len(b)+1)]) })
-	if room := f.d.room() + len(f.n.data) - int(f.pos); f.d.capacity > 0 && len(b) > room {
-		f.put(b[:room])
-		f.pos += int64(room)
-		return room, errFull
+	if f.d.capacity > 0 {
+		if room := f.d.room() + len(f.n.data) - int(f.pos); len(b) > room {
+			f.put(b[:room])
+			f.pos += int64(room)
+			return room, errFull
+		}
 	}
 	if f.d.broken() { // part of it was written
 		b = b[:f.d.rng.Intn(len(b)+1)]
