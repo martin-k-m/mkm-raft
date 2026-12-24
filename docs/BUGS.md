@@ -810,7 +810,11 @@ report the next fsync of the file as fine. A node that stopped at the failed fsy
 and started again read its log back, synced it (§18), and stood by entries and
 votes that were not on disk. A power cut then lost them.
 
-**Fix:** recovery writes what it read to a new file, and syncs and renames that.
+**Fix:** recovery writes every record back over itself and syncs that, which makes the
+system write the bytes again. The first version wrote a new file and renamed it.
+Review caught two faults in that: a node could not start on a disk without room for a
+second copy, and on Windows, where a directory cannot be synced, a power cut could
+take the renamed file with everything written since.
 Tested against a model of that behavior, not a real failing disk.
 
 ## 24. A snapshot slower than an election timeout never arrived

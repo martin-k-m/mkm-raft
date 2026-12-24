@@ -42,6 +42,12 @@ type simDisk struct {
 	// error; -1 means none is due. failed says that it happened.
 	failIn int
 	failed bool
+
+	// capacity limits the bytes in all files together; 0 means there is no limit.
+	capacity int
+	// noDirSync makes a directory fsync do nothing and report success, which is
+	// what this project does on Windows.
+	noDirSync bool
 }
 
 type inode struct {
@@ -52,7 +58,19 @@ type inode struct {
 	lost [][2]int
 }
 
-var errDisk = errors.New("input/output error")
+var (
+	errDisk = errors.New("input/output error")
+	errFull = errors.New("no space left on device")
+)
+
+// room is how many bytes the files may still grow by.
+func (d *simDisk) room() int {
+	used := 0
+	for _, n := range d.live {
+		used += len(n.data)
+	}
+	return d.capacity - used
+}
 
 // broken counts down to one failing operation, and says when this is it.
 func (d *simDisk) broken() bool {
@@ -208,6 +226,9 @@ func (d *simDisk) SyncDir(string) error {
 	if d.broken() {
 		return errDisk
 	}
+	if d.noDirSync {
+		return nil
+	}
 	for _, c := range d.pending {
 		c.apply(d.durable)
 	}
@@ -227,6 +248,16 @@ func (f *simFile) put(b []byte) {
 		f.n.data = append(f.n.data, 0)
 	}
 	end := f.pos + int64(len(b))
+	// Bytes written again are dirty again, so the next fsync does write them.
+	var lost [][2]int
+	for _, r := range f.n.lost {
+		for _, part := range [][2]int{{r[0], min(r[1], int(f.pos))}, {max(r[0], int(end)), r[1]}} {
+			if part[0] < part[1] {
+				lost = append(lost, part)
+			}
+		}
+	}
+	f.n.lost = lost
 	if end < int64(len(f.n.data)) {
 		b = append(append([]byte(nil), b...), f.n.data[end:]...)
 	}
@@ -235,7 +266,14 @@ func (f *simFile) put(b []byte) {
 
 func (f *simFile) Write(b []byte) (int, error) {
 	f.d.step("write", f.name, func() { f.put(b[:f.d.rng.Intn(len(b)+1)]) })
-	if f.d.broken() { // a full disk: part of it was written
+	if f.d.capacity > 0 {
+		if room := f.d.room() + len(f.n.data) - int(f.pos); len(b) > room {
+			f.put(b[:room])
+			f.pos += int64(room)
+			return room, errFull
+		}
+	}
+	if f.d.broken() { // part of it was written
 		b = b[:f.d.rng.Intn(len(b)+1)]
 		f.put(b)
 		f.pos += int64(len(b))
