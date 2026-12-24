@@ -120,6 +120,11 @@ func (d *simDisk) reboot() {
 	d.fuse, d.aim = -1, -1
 }
 
+// processDied is the other way to stop: the machine stays up, so the operating
+// system keeps every write and every name, synced or not. A later power cut can
+// still take them.
+func (d *simDisk) processDied() { d.fuse, d.aim = -1, -1 }
+
 func (d *simDisk) OpenFile(name string, flag int) (storage.File, error) {
 	if d.aim >= 0 && strings.HasSuffix(name, ".snap.tmp") {
 		d.fuse, d.aim = d.aim, -1

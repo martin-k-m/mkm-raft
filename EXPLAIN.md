@@ -42,6 +42,9 @@ thrown away, and the log is rewritten before the node runs.
   operations. Bytes that were not fsynced may be gone, half written or zero. A new or
   renamed file whose directory was not fsynced may not be there, and two such
   renames may persist in either order.
+- **Two kinds of crash.** A power cut loses unsynced writes. In other crashes
+  only the process dies, so unsynced writes are still there when it restarts, and
+  a later power cut can still take them.
 - **One seed decides everything.** A failing seed fails the same way again.
 
 Each seed also draws its own fault mix: how much loss, delay, traffic and so
@@ -111,8 +114,6 @@ simulator also checks each claim at the moment it is made.
 - The simulator replaces the network layer (`internal/transport`) and the event
   loop's `select`. The tests that use real sockets cover those.
 - A snapshot travels in one message. Large state would need it in pieces.
-- The simulator only cuts power. It does not kill the process and leave the
-  machine running, which keeps unsynced writes readable for a while.
 - On Windows a directory cannot be fsynced, so a file name is not known to be
   durable there.
 - Many random runs are evidence, not a proof.

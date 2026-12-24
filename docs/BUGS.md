@@ -8,7 +8,7 @@ linearizability checker, and four were bugs in the testing apparatus itself
 rather than in the store. None of those eight were caught by reading the code,
 and I had read all of it. §9 to §14 came later, with the crash simulator
 described in [EXPLAIN.md](../EXPLAIN.md). §9 was first spotted by reading the
-snapshot code. §15 to §17 came from a review that read the code against the
+snapshot code. §15 to §18 came from a review that read the code against the
 simulator and looked for what the simulator could not see.
 
 **A note on commit hashes.** `quorum` is committed one milestone at a time,
@@ -623,7 +623,7 @@ until the node stopped.
 path answered the old caller only when its index was reused. §15 is what that
 missed, and its fix covers this path too.
 
-Put back, the crash simulator reports the skipped request in 239 of 5,000
+Put back, the crash simulator reports the skipped request in 247 of 5,000
 schedules. Counts here and below are from `tools/planted_bugs.py --seeds 5000`
 in CI on 24 December 2026.
 
@@ -638,7 +638,7 @@ shorter log. Nothing could be elected again.
 **Fix:** it may campaign until the removal commits, and the leader tells it when
 it has.
 
-Put back, the crash simulator reports it in 18 of 5,000 schedules.
+Put back, the crash simulator reports it in 23 of 5,000 schedules.
 
 ## 13. A newer candidate was ignored by a node with an old configuration
 
@@ -650,7 +650,7 @@ nothing could be elected again.
 **Fix:** a request from a non-voter is answered when the candidate's log is newer
 than our own.
 
-Put back, the crash simulator reports it in 8 of 5,000 schedules.
+Put back, the crash simulator reports it in 3 of 5,000 schedules.
 
 ## 14. A new log file's name was not made durable
 
@@ -661,7 +661,7 @@ happen there.
 
 **Fix:** fsync the directory when the log is opened.
 
-Put back, the crash simulator reports it in 2,127 of 5,000 schedules.
+Put back, the crash simulator reports it in 1,908 of 5,000 schedules.
 
 ## 15. A discarded write kept its caller waiting for ever
 
@@ -713,6 +713,26 @@ Found by reading the code. The simulator replaces this layer, so it cannot see i
 A new data directory is synced one level at a time. Pinned by
 `internal/storage/fs_test.go`.
 
+## 18. Recovery trusted writes that were never fsynced
+
+If only the process dies, the operating system keeps what it had written, synced
+or not. A restarted node read back an entry or a vote that no fsync covered,
+treated it as saved, and answered on the strength of it. A power cut after that
+could take it away. The node had then acknowledged an entry it no longer held, or
+could vote twice in one term.
+
+Found by reading the code. In a scripted test the acknowledged entry was lost in
+18 of 20 runs and the vote in 19 of 20. The simulator missed it because it only
+cut power. Now some crashes kill only the process.
+
+**Fix:** recovery fsyncs the log before it returns. Pinned by
+`internal/server/process_crash_test.go`.
+
+Put back, the crash simulator reports it in 45 of 5,000 schedules.
+
+**Not fixed:** an fsync that *fails*. The node stops, but the kernel may drop the
+data and report the next fsync, the one in recovery, as fine.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability
@@ -753,9 +773,9 @@ stopped asking the right question. The soak itself injects no clock skew and no
 disk faults, its "crash" is a clean stop that closes the log rather than a power
 cut, does not reorder or duplicate messages, and has no membership
 change inside it. Membership churn is exercised separately by
-`TestLinearizabilityAcrossMembershipChanges`. The crash simulator (§9 to §15)
+`TestLinearizabilityAcrossMembershipChanges`. The crash simulator (§9 to §15, and §18)
 covers lost unsynced writes, reordered and duplicated messages and membership
-changes with power cuts, against a model disk and a fake network.
+changes with power cuts and process crashes, against a model disk and a fake network.
 
 The most likely place for the next real bug, given where the existing four sit,
 is the interaction between a membership change and a crash-restart of a node
