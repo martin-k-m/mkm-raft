@@ -66,6 +66,10 @@ type Node struct {
 	// match is the highest index known replicated on that follower.
 	next  map[uint64]uint64
 	match map[uint64]uint64
+	// snapSent is the index of a snapshot sent to a follower and not yet
+	// acknowledged. Until it is, or until the next heartbeat, that follower is
+	// sent no more entries or snapshots.
+	snapSent map[uint64]uint64
 
 	// transferee is the node a leader is handing leadership to, or None. While
 	// it is set the leader refuses proposals, so the target can catch up to a
@@ -127,6 +131,7 @@ func New(c Config) *Node {
 		votes:            map[uint64]bool{},
 		next:             map[uint64]uint64{},
 		match:            map[uint64]uint64{},
+		snapSent:         map[uint64]uint64{},
 		baseElection:     c.ElectionTick,
 		heartbeatTimeout: c.HeartbeatTick,
 		rng:              rng,
@@ -253,14 +258,18 @@ func (n *Node) recomputeConfig() {
 		cfg = decoded
 		break
 	}
+	before := n.config.Replicas()
 	n.config = cfg
 	// Any node that just entered the configuration needs replication state,
 	// or a leader would not know where to start sending to it. Learners
-	// included: replicating to them is the entire point of the state.
+	// included: replicating to them is the entire point of the state. A node that
+	// left and comes back may have a new disk, so what it once held counts for
+	// nothing.
 	for _, id := range n.config.Replicas() {
-		if _, ok := n.next[id]; !ok {
+		if _, ok := n.next[id]; !ok || !slices.Contains(before, id) {
 			n.next[id] = n.log.lastIndex() + 1
 			n.match[id] = 0
+			delete(n.snapSent, id)
 		}
 	}
 }
@@ -276,6 +285,7 @@ func (n *Node) Tick() {
 	case Leader:
 		if n.elapsed >= n.heartbeatTimeout {
 			n.elapsed = 0
+			clear(n.snapSent) // a snapshot may have been lost: send it again
 			n.broadcastAppend()
 		}
 		n.tickTransfer()
@@ -371,6 +381,7 @@ func (n *Node) becomeLeader() {
 	n.transferee = None
 	n.next = map[uint64]uint64{}
 	n.match = map[uint64]uint64{}
+	n.snapSent = map[uint64]uint64{}
 	for _, id := range n.config.Replicas() {
 		n.next[id] = n.log.lastIndex() + 1
 		n.match[id] = 0
@@ -654,9 +665,20 @@ func (n *Node) stepAppendResp(m Message) {
 		n.sendAppend(m.From)
 		return
 	}
-	n.match[m.From] = m.Match
-	n.next[m.From] = m.Match + 1
+	// Acknowledgements can overtake each other, since the transport sends every
+	// message on its own goroutine. A follower keeps what it has acknowledged for
+	// the whole term, so an older answer must not take that back. It used to, and
+	// a leader that had compacted since then sent a snapshot in place of entries
+	// the follower was waiting for. See docs/BUGS.md §20.
+	n.match[m.From] = max(n.match[m.From], m.Match)
+	n.next[m.From] = n.match[m.From] + 1
 	n.maybeCommit()
+	// Entries appended while a snapshot was on its way were held back. This is
+	// the only thing that sends them before the next heartbeat.
+	if at := n.snapSent[m.From]; n.role == Leader && at != 0 && m.Match >= at {
+		delete(n.snapSent, m.From)
+		n.sendAppend(m.From)
+	}
 	if m.From == n.transferee {
 		n.maybeSendTimeoutNow()
 	}
@@ -703,10 +725,14 @@ func (n *Node) sendAppend(to uint64) {
 	if n.next[to] == 0 {
 		n.next[to] = n.log.lastIndex() + 1
 	}
+	if n.snapSent[to] != 0 {
+		return // stepAppendResp continues from here, or Tick tries again
+	}
 	prev := n.next[to] - 1
 	// The entries this follower needs start below the compaction point, so they
 	// no longer exist to send. A snapshot is the only way it can catch up.
 	if prev < n.log.offset() && n.snap != nil {
+		n.snapSent[to] = n.snap.Index
 		n.send(Message{Type: MsgSnap, To: to, Term: n.term, Snap: n.snap})
 		return
 	}
