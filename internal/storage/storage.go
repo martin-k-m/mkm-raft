@@ -83,8 +83,8 @@ func OpenFS(fsys FS, path string) (*Storage, error) {
 func (s *Storage) SlowestSync() time.Duration { return time.Duration(s.slowest.Swap(0)) }
 
 // Recover replays every whole, checksum-valid record in file order, drops a
-// torn or corrupt trailing record left by a crash mid-write, and positions
-// the file to append after the last good record. It returns the most
+// torn or corrupt trailing record left by a crash mid-write, and rewrites the
+// file to hold just that, ready to append to. It returns the most
 // recently persisted term and vote (the zero value of each if none was ever
 // saved) and the log as of the last good record — a truncate record removes
 // entries from the in-progress result exactly as it did live, so the return
@@ -98,8 +98,10 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 	var pos int64
 	for pos+8 <= size {
 		header := make([]byte, 8)
+		// Everything below size is there, so an error is the disk failing and not
+		// the end of the log. Stopping here as if it were would drop the rest.
 		if _, err := s.f.ReadAt(header, pos); err != nil {
-			break
+			return 0, 0, nil, fmt.Errorf("storage: read log at offset %d: %w", pos, err)
 		}
 		payloadLen := int64(binary.BigEndian.Uint32(header[0:4]))
 		wantCRC := binary.BigEndian.Uint32(header[4:8])
@@ -109,7 +111,7 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 
 		payload := make([]byte, payloadLen)
 		if _, err := s.f.ReadAt(payload, pos+8); err != nil {
-			break
+			return 0, 0, nil, fmt.Errorf("storage: read log at offset %d: %w", pos+8, err)
 		}
 		if crc32.ChecksumIEEE(payload) != wantCRC {
 			break // corrupt tail
@@ -137,20 +139,15 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 		pos += 8 + payloadLen
 	}
 
-	if pos < size {
-		if err := s.f.Truncate(pos); err != nil {
-			return 0, 0, nil, fmt.Errorf("storage: truncate torn tail: %w", err)
+	// Write it all to a new file before relying on it. What was just read may
+	// never have reached the disk: a process that dies leaves its writes with the
+	// operating system. Syncing this file again would not settle it, because after
+	// a failed fsync Linux drops the bytes and reports the next fsync as fine. The
+	// caller will ack entries and stand by votes on the strength of this return.
+	if size > 0 {
+		if err := s.Compact(0, term, vote, entries); err != nil {
+			return 0, 0, nil, fmt.Errorf("storage: rewrite recovered log: %w", err)
 		}
-	}
-	if _, err := s.f.Seek(pos, 0); err != nil {
-		return 0, 0, nil, fmt.Errorf("storage: seek past recovered log: %w", err)
-	}
-	// What was just read may have been written and never fsynced: a process
-	// that dies leaves its writes with the operating system, so they read back
-	// but a power cut can still take them. The caller will ack entries and
-	// stand by votes on the strength of this return, so make it durable first.
-	if err := s.f.Sync(); err != nil {
-		return 0, 0, nil, fmt.Errorf("storage: fsync recovered log: %w", err)
 	}
 	return term, vote, entries, nil
 }
