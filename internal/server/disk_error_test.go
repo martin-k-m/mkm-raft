@@ -108,3 +108,76 @@ func processConfig(disk *simDisk) Config {
 		DataDir: "/data", ElectionTick: simElectionTick, HeartbeatTick: simHeartbeatTick, fs: disk,
 	}
 }
+
+// filledLog boots a node and gives it entries in its log, all acknowledged.
+func filledLog(t *testing.T, disk *simDisk, entries int) raft.Message {
+	t.Helper()
+	srv, sent := processCrashRun(t, disk)
+	app := raft.Message{Type: raft.MsgApp, From: 1, To: 2, Term: 1}
+	for i := range entries {
+		app.Entries = append(app.Entries, raft.Entry{Term: 1, Index: uint64(i + 1), Data: make([]byte, 100)})
+	}
+	srv.deliver(app)
+	requireGranted(t, *sent, raft.MsgAppResp)
+	return app
+}
+
+// A start needs no room for a second copy of the log.
+func TestANodeStartsOnAnAlmostFullDisk(t *testing.T) {
+	disk := newSimDisk(rand.New(rand.NewSource(1)))
+	filledLog(t, disk, 100)
+	disk.capacity = 1
+	disk.capacity = 1 - disk.room() + 200 // the log fits, and little more
+	srv, err := New(processConfig(disk))
+	if err != nil {
+		t.Fatalf("it does not start: %v", err)
+	}
+	if srv.node.LastIndex() != 100 {
+		t.Fatalf("it started with %d of 100 entries", srv.node.LastIndex())
+	}
+}
+
+// A compaction that runs out of room must not leave its half written file behind.
+// That would keep the disk full.
+func TestACompactionThatFindsNoRoomGivesItBack(t *testing.T) {
+	disk := newSimDisk(rand.New(rand.NewSource(1)))
+	filledLog(t, disk, 100)
+	srv, _ := processCrashRun(t, disk)
+	disk.capacity = 1
+	disk.capacity = 1 - disk.room() + 200
+	before := disk.room()
+	if err := srv.store.Compact(0, 1, 0, srv.node.Entries()[1:]); err == nil {
+		t.Fatal("there was no room for this")
+	}
+	if err := srv.store.SaveSnapshot(&raft.Snapshot{Index: 1, Term: 1, Data: make([]byte, 1000)}); err == nil {
+		t.Fatal("there was no room for this either")
+	}
+	if disk.room() != before {
+		t.Fatalf("%d bytes were free and now %d are", before, disk.room())
+	}
+}
+
+// Where a directory cannot be synced, a rename may never become durable. A start
+// must not depend on one, or a later power cut takes everything written since.
+func TestAStartDoesNotDependOnARename(t *testing.T) {
+	lost := 0
+	for seed := range int64(200) {
+		disk := newSimDisk(rand.New(rand.NewSource(seed)))
+		filledLog(t, disk, 3)
+		disk.noDirSync = true
+
+		srv, sent := processCrashRun(t, disk) // a plain restart
+		srv.deliver(raft.Message{
+			Type: raft.MsgApp, From: 1, To: 2, Term: 1, LogIndex: 3, LogTerm: 1,
+			Entries: []raft.Entry{{Term: 1, Index: 4}},
+		})
+		requireGranted(t, *sent, raft.MsgAppResp)
+		disk.reboot() // power cut
+		if srv, _ = processCrashRun(t, disk); srv.node.LastIndex() != 4 {
+			lost++
+		}
+	}
+	if lost > 0 {
+		t.Fatalf("an acknowledged entry was lost in %d of 200 runs", lost)
+	}
+}
