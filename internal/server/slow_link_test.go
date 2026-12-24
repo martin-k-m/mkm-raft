@@ -90,8 +90,19 @@ func slowLink(t *testing.T, addr string, rate int) string {
 
 // The same as TestSlowSnapshotStillInstalls over real sockets: 4 MB of state, a
 // link that needs about two seconds for it, and elections after 100 to 200 ms.
-func TestSnapshotOverASlowLinkStillInstalls(t *testing.T) {
-	const base = 20990
+func TestSnapshotOverASlowLinkStillInstalls(t *testing.T) { catchUpOverASlowLink(t, 20990, 5) }
+
+// The same with compaction off, which is the default. The missing entries travel
+// in one message, sent again on every heartbeat and every write, so the follower
+// hears nothing for longer than an election timeout. The answer is a limit on the
+// size of a message and on how many are on their way.
+func TestLogOverASlowLinkStillArrives(t *testing.T) {
+	skipUnlessOpen(t)
+	catchUpOverASlowLink(t, 20980, 0)
+}
+
+func catchUpOverASlowLink(t *testing.T, base int, threshold uint64) {
+	t.Helper()
 	ids := []uint64{1, 2, 3}
 	real := map[uint64]string{}
 	for _, id := range ids {
@@ -101,7 +112,7 @@ func TestSnapshotOverASlowLinkStillInstalls(t *testing.T) {
 	start := func(id uint64, addrs map[uint64]string) *Server {
 		srv, err := New(Config{
 			ID: id, Peers: ids, Addrs: addrs, DataDir: t.TempDir(),
-			ElectionTick: 10, HeartbeatTick: 2, TickInterval: 10 * time.Millisecond, SnapshotThreshold: 5,
+			ElectionTick: 10, HeartbeatTick: 2, TickInterval: 10 * time.Millisecond, SnapshotThreshold: threshold,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -119,12 +130,12 @@ func TestSnapshotOverASlowLinkStillInstalls(t *testing.T) {
 	before := awaitLeader(t, two, 5*time.Second).Status().Term
 
 	third := start(3, real)
-	for end := time.Now().Add(20 * time.Second); third.Status().SnapshotIndex == 0 && time.Now().Before(end); {
+	for end := time.Now().Add(20 * time.Second); third.Status().Applied < 15 && time.Now().Before(end); {
 		time.Sleep(20 * time.Millisecond)
 	}
 	st := third.Status()
 	t.Logf("third node: snapshot %d, applied %d, and %d elections", st.SnapshotIndex, st.Applied, max(st.Term, two[0].Status().Term)-before)
-	if st.SnapshotIndex == 0 {
-		t.Fatal("the third node never got its snapshot")
+	if st.Applied < 15 {
+		t.Fatal("the third node never caught up")
 	}
 }
