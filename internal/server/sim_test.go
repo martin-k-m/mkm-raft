@@ -83,6 +83,7 @@ type simStats struct {
 	crashes, crashesInRecovery int
 	crashesInInstall           int
 	membershipChanges          int
+	learners, transfers        int
 	cutDuring                  map[string]int
 }
 
@@ -96,6 +97,8 @@ func (a *simStats) add(b simStats) {
 	a.crashesInRecovery += b.crashesInRecovery
 	a.crashesInInstall += b.crashesInInstall
 	a.membershipChanges += b.membershipChanges
+	a.learners += b.learners
+	a.transfers += b.transfers
 	if a.cutDuring == nil {
 		a.cutDuring = map[string]int{}
 	}
@@ -115,6 +118,7 @@ type faultMix struct {
 	patience              int     // ticks a client waits before it gives up
 	churn                 float64 // chance per tick of a membership change
 	replay                float64 // chance per tick that an old message arrives again
+	transfer              float64 // chance per tick of a leadership transfer
 }
 
 func drawMix(rng *rand.Rand) faultMix {
@@ -129,6 +133,7 @@ func drawMix(rng *rand.Rand) faultMix {
 		patience:  15 + rng.Intn(70),
 		churn:     0.005 + 0.055*rng.Float64(),
 		replay:    0.5 * rng.Float64(),
+		transfer:  0.02 * rng.Float64(),
 	}
 }
 
@@ -156,7 +161,6 @@ type sim struct {
 	leaderOf   map[uint64]uint64    // term -> the node that led it
 	votedFor   map[[2]uint64]uint64 // {voter, term} -> candidate it told yes
 	termShown  map[uint64]uint64    // highest term each node has put on the wire
-	maxIndex   uint64
 	trace      uint64
 	violations []string
 	stats      simStats
@@ -389,7 +393,6 @@ func (w *sim) applied(n *simNode, e raft.Entry) {
 func (w *sim) check(n *simNode) {
 	s := n.srv
 	node := s.node
-	w.maxIndex = max(w.maxIndex, node.LastIndex())
 	n.kept = max(n.kept, node.Committed())
 
 	if node.Role() == raft.Leader {
@@ -585,8 +588,29 @@ func (w *sim) faults() {
 		n.disk.aim = w.rng.Intn(12)
 	}
 
-	if w.reconfigures() && w.rng.Float64() < w.mix.churn {
+	if w.rng.Float64() < w.mix.transfer {
 		if n := w.target(); n != nil && n.srv.node.Role() == raft.Leader {
+			to := w.ids[w.rng.Intn(len(w.ids))]
+			resp := make(chan transferResult, 1)
+			w.run(n, false, func(s *Server) { s.transfer(transferReq{to: to, resp: resp}) })
+			if n.srv != nil && n.srv.node.Transferee() == to {
+				w.stats.transfers++
+				w.note("transfer %d>%d", n.id, to)
+			}
+		}
+	}
+
+	if w.reconfigures() && w.rng.Float64() < w.mix.churn {
+		if n := w.target(); n != nil && n.srv.node.Role() == raft.Leader && w.rng.Intn(4) == 0 {
+			id := w.ids[w.rng.Intn(len(w.ids))]
+			resp := make(chan confResult, 1)
+			before := n.srv.node.LastIndex()
+			w.run(n, false, func(s *Server) { s.addLearner(learnerReq{ids: []uint64{id}, resp: resp}, n.pending) })
+			if n.srv != nil && n.srv.node.LastIndex() > before {
+				w.stats.learners++
+				w.note("learner %d", id)
+			}
+		} else if n != nil && n.srv.node.Role() == raft.Leader {
 			perm := w.rng.Perm(len(w.ids))
 			var next []uint64
 			for _, i := range perm[:2+w.rng.Intn(4)] {
@@ -657,12 +681,12 @@ func (w *sim) step() {
 }
 
 // settled returns the leader once every voter it knows of holds and has
-// applied everything in its log, past every index ever appended anywhere.
+// applied everything in its log.
 func (w *sim) settled() *simNode {
 	for _, n := range w.up() {
 		s := n.srv
 		cfg := s.node.Config()
-		if s.node.Role() != raft.Leader || cfg.IsJoint() || s.lastApplied < w.maxIndex || s.lastApplied != s.node.LastIndex() {
+		if s.node.Role() != raft.Leader || cfg.IsJoint() || s.lastApplied != s.node.LastIndex() {
 			continue
 		}
 		all := true
@@ -677,9 +701,9 @@ func (w *sim) settled() *simNode {
 	return nil
 }
 
-// drain heals every fault and waits for the cluster to agree. It writes filler
-// entries until the log is past every index a lost leader ever used, so that
-// every request still waiting on one of those indexes has to be answered.
+// drain heals every fault and waits for the cluster to agree. It writes nothing
+// itself. It used to push the log past every index a lost leader had used, which
+// hid requests that are only answered when somebody else happens to write.
 func (w *sim) drain() *simNode {
 	w.healing = true
 	clear(w.side)
@@ -697,13 +721,6 @@ func (w *sim) drain() *simNode {
 		w.poll()
 		if n := w.settled(); n != nil {
 			return n
-		}
-		for _, n := range w.up() {
-			if n.srv.node.Role() == raft.Leader && n.srv.lastApplied < w.maxIndex && i%2 == 0 {
-				resp := make(chan proposeResult, 1)
-				data := fsm.EncodePut([]byte("filler"), []byte("x"))
-				w.run(n, false, func(s *Server) { s.propose([]proposeReq{{data: data, resp: resp}}, n.pending) })
-			}
 		}
 	}
 	return nil
@@ -731,19 +748,21 @@ func (w *sim) runSchedule() {
 		return
 	}
 
-	// Read every key back: a lost write shows up here.
-	for k := 0; k < simKeys; k++ {
-		if !w.finalRead(fmt.Sprintf("k%d", k)) {
-			w.fail("no read of key k%d succeeded on a healed cluster", k)
-		}
-	}
-	// Requests still waiting get the same budget to be answered.
+	// Requests still waiting get a budget to be answered, before the reads below
+	// add entries that could answer them by accident.
 	for i := 0; i < simHealTicks && w.stuck() != nil; i++ {
 		w.step()
 		w.poll()
 	}
 	if c := w.stuck(); c != nil {
 		w.fail("a request to node %d, which stayed up, was never answered", c.node)
+	}
+
+	// Read every key back: a lost write shows up here.
+	for k := 0; k < simKeys; k++ {
+		if !w.finalRead(fmt.Sprintf("k%d", k)) {
+			w.fail("no read of key k%d succeeded on a healed cluster", k)
+		}
 	}
 	// A write still unanswered may have taken effect. Leaving it out of the
 	// history would make a later read of its value look impossible.
@@ -794,7 +813,9 @@ func (w *sim) finalRead(key string) bool {
 	return false
 }
 
-// stuck returns a request that a voter which never restarted has not answered.
+// stuck returns a request that a node which never restarted has not answered.
+// A removed node that was never told so may still be waiting; one that knows
+// has no reason to.
 func (w *sim) stuck() *simCall {
 	l := w.leader()
 	if l == nil {
@@ -803,7 +824,13 @@ func (w *sim) stuck() *simCall {
 	voters := l.srv.node.Config().Voters
 	for _, c := range w.calls {
 		n := w.nodes[c.node]
-		if !c.done && n.srv != nil && n.boots == c.boot && slices.Contains(voters, c.node) {
+		if c.done || n.srv == nil || n.boots != c.boot {
+			continue
+		}
+		node := n.srv.node
+		cfg := node.Config()
+		knowsItLeft := !node.ConfChangeInFlight() && !cfg.IsVoter(c.node) && !cfg.IsLearner(c.node)
+		if slices.Contains(voters, c.node) || knowsItLeft {
 			return c
 		}
 	}
@@ -875,8 +902,8 @@ func TestSimCrashSchedules(t *testing.T) {
 	}
 	failed := len(failures)
 	t.Logf("sim: seeds %d-%d, %d schedules, %d with a violation", *simSeedBase, *simSeedBase+int64(*simSeeds)-1, total.seeds, failed)
-	t.Logf("sim: %d client operations (%d in doubt), %d compactions, %d snapshots installed, %d membership changes",
-		total.ops, total.inDoubt, total.compactions, total.installs, total.membershipChanges)
+	t.Logf("sim: %d client operations (%d in doubt), %d compactions, %d snapshots installed, %d membership changes, %d learners added, %d leadership transfers",
+		total.ops, total.inDoubt, total.compactions, total.installs, total.membershipChanges, total.learners, total.transfers)
 	t.Logf("sim: %d power cuts, %d while installing a leader's snapshot, %d during recovery", total.crashes, total.crashesInInstall, total.crashesInRecovery)
 	steps := make([]string, 0, len(total.cutDuring))
 	for k := range total.cutDuring {

@@ -104,3 +104,23 @@ func TestANewLeaderTellsARemovedNodeFromARealIndex(t *testing.T) {
 		t.Fatal("the removed node was not told the change committed")
 	}
 }
+
+// A late rejection can reach a leader from a node that is no longer a member,
+// and that this leader has never sent anything to. The answer must start from a
+// real index: starting below zero is rejected again, and so on for the whole
+// term.
+func TestARejectionFromAStrangerIsNotAnsweredFromAnImpossibleIndex(t *testing.T) {
+	n := New(Config{ID: 1, Peers: []uint64{1, 2}, ElectionTick: 10, HeartbeatTick: 1})
+	n.Step(Message{Type: MsgHup})
+	n.Step(Message{Type: MsgVoteResp, From: 2, Term: n.Term()})
+	if n.Role() != Leader {
+		t.Fatalf("role %v, want leader", n.Role())
+	}
+	n.ReadMessages()
+	n.Step(Message{Type: MsgAppResp, From: 3, Term: n.Term(), Reject: true, Match: 0})
+	for _, m := range n.ReadMessages() {
+		if m.LogIndex > n.LastIndex() {
+			t.Fatalf("append to node %d starts after index %d; the log ends at %d", m.To, m.LogIndex, n.LastIndex())
+		}
+	}
+}

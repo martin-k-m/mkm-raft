@@ -6,8 +6,9 @@ report one. For every bug below this copies the repository to a temporary
 folder, edits the copy, and runs the simulator on it. The bug counts as caught
 when some schedule reports a violation.
 
-One bug needs a chain of events the random schedules do not produce. It is
-listed in UNIT_TEST_ONLY and has to fail the Raft unit tests instead.
+Some bugs are out of the random schedules' reach: they need a rare chain of
+events, or they sit in code the simulated disk replaces. Those are listed in
+UNIT_TEST_ONLY and have to fail the Raft or storage unit tests instead.
 
     python3 tools/planted_bugs.py
     python3 tools/planted_bugs.py --seeds 20000 --only "vote not saved"
@@ -25,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RAFT, LOG, SNAP = "internal/raft/raft.go", "internal/raft/log.go", "internal/raft/snapshot.go"
 SERVER = "internal/server/server.go"
 DISK, DISKSNAP = "internal/storage/storage.go", "internal/storage/snapshot.go"
+REALDISK = "internal/storage/fs.go"
 
 SAVE = """	if err := s.store.SaveSnapshot(s.node.Snapshot()); err != nil {
 		panic(fmt.Sprintf("server: durable snapshot write failed, cannot safely continue: %v", err))
@@ -54,8 +56,8 @@ BUGS = [
      "if e.Index == n.log.offset() && e.Term != n.log.term(e.Index) {", "if e.Index == 0 {"),
     ("request skipped by a snapshot never answered", "found", SERVER,
      "if idx <= s.lastApplied {", "if idx == 0 {"),
-    ("waiting request overwritten and forgotten", "found", SERVER,
-     "old.resolve(false)", "_ = old"),
+    ("request whose entry was thrown away never answered", "found", SERVER,
+     "if !s.canStillApply(idx, pe.term) {", "if false {"),
     ("removed node with the longest log will not campaign", "found", RAFT,
      "return i > n.log.committed && n.configAt(i-1).IsVoter(n.id)", "return i == 1<<63 && n.configAt(i-1).IsVoter(n.id)"),
     ("newer candidate ignored by a node with an old configuration", "found", RAFT,
@@ -63,6 +65,12 @@ BUGS = [
     ("new log file's directory entry not synced", "found", DISK,
      "if err := fsys.SyncDir(filepath.Dir(path)); err != nil {",
      "if err := func() error { _ = filepath.Dir(path); return nil }(); err != nil {"),
+    ("stranger's rejection answered from an impossible index", "found", RAFT,
+     "if n.next[to] == 0 {", "if false {"),
+    ("directory fsync error dropped", "found", REALDISK,
+     "\tif err != nil {\n\t\treturn err\n\t}\n\tdefer d.Close()", "\tif err != nil {\n\t\treturn nil\n\t}\n\tdefer d.Close()"),
+    ("new data directory's name not synced", "found", REALDISK,
+     "return sync(parent)", "return nil"),
     ("install keeps conflicting log entries", "planted", SNAP,
      "if n.log.matchTerm(s.Index, s.Term) {", "if n.log.has(s.Index) {"),
     ("snapshot index not saved", "planted", DISKSNAP,
@@ -81,7 +89,12 @@ BUGS = [
      "if s.node.Term() != before.term || s.node.VotedFor() != before.vote {", "if s.node.Term() != before.term {"),
 ]
 
-UNIT_TEST_ONLY = {"old append below the snapshot acknowledged as the whole log"}
+UNIT_TEST_ONLY = {
+    "old append below the snapshot acknowledged as the whole log",
+    "stranger's rejection answered from an impossible index",
+    "directory fsync error dropped",
+    "new data directory's name not synced",
+}
 
 SUMMARY = re.compile(r"(\d+) schedules, (\d+) with a violation")
 
@@ -100,7 +113,8 @@ def simulate(tree: Path, seeds: int) -> tuple[int, int, str]:
 
 
 def unit_tests_fail(tree: Path) -> bool:
-    run = subprocess.run(["go", "test", "./internal/raft/", "-count=1"], cwd=tree, capture_output=True, text=True)
+    run = subprocess.run(["go", "test", "./internal/raft/", "./internal/storage/", "-count=1"],
+                         cwd=tree, capture_output=True, text=True)
     return "--- FAIL" in run.stdout
 
 

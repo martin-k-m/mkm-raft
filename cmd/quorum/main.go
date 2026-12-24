@@ -52,6 +52,7 @@ import (
 	"github.com/martin-k-m/quorum/internal/fsm"
 	"github.com/martin-k-m/quorum/internal/raft"
 	"github.com/martin-k-m/quorum/internal/server"
+	"github.com/martin-k-m/quorum/internal/storage"
 )
 
 func main() {
@@ -166,7 +167,7 @@ func runServe(args []string) error {
 			}
 		}
 	}
-	if err := os.MkdirAll(*data, 0o755); err != nil {
+	if err := storage.MakeDir(*data); err != nil {
 		return fmt.Errorf("create -data dir: %w", err)
 	}
 
