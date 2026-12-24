@@ -794,6 +794,45 @@ below what it had confirmed; it is now ignored. A voter whose disk was wiped has
 leave the cluster and join again under a new id. Pinned by `internal/raft/repair_test.go`.
 There is still no pre-vote, so elections can still be started for nothing.
 
+## 22. A read error at startup deleted the log
+
+Recovery reads records until the first one that is cut short, and truncates the
+file there. It treated a read error the same way. One failed read while a node
+started cost it every entry and vote after that point, and it carried on.
+
+**Fix:** a read error stops the start. Pinned by
+`TestReadErrorDuringRecoveryKeepsTheLog`.
+
+## 23. A failed fsync could be followed by one that lies
+
+After a failed fsync Linux may drop the bytes, still show them to a reader, and
+report the next fsync of the file as fine. A node that stopped at the failed fsync
+and started again read its log back, synced it (§18), and stood by entries and
+votes that were not on disk. A power cut then lost them.
+
+**Fix:** recovery writes what it read to a new file, and syncs and renames that.
+Tested against a model of that behavior, not a real failing disk.
+
+## 24. A snapshot slower than an election timeout never arrived
+
+The leader sent a follower nothing else while a snapshot was on its way. The
+follower heard nothing, started an election, and then refused the snapshot because
+its term was old. The next one went the same way, and each election also deposed
+the leader. Over a real connection that needed two seconds for the state, with
+elections after 100 to 200 ms: 135 elections in 20 seconds, and no snapshot.
+
+**Fix:** heartbeats continue during a snapshot, and snapshots have a connection of
+their own so that heartbeats do not wait behind them. Pinned by
+`internal/server/slow_link_test.go`.
+
+## 25. A peer that stopped answering collected messages without limit
+
+Every message waits in its own goroutine for an answer. A paused peer answers none,
+so the leader kept all of them. Messages sent at once to a new peer also opened a
+connection each, and all but one of those were never closed.
+
+**Fix:** at most 256 unanswered messages per peer, one connection, and a timeout.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability
@@ -877,5 +916,5 @@ soak does not" rather than passing. That assertion was checked by disabling the
 joint detection and watching the test go red, because a harness that cannot fail
 is the thing §5 on this page is about.
 
-Still not covered by any harness here: clock skew, a failing `fsync`, a full
-disk, bit rot, and reordering on the real transport.
+Still not covered by any harness here: clock skew, bit rot, and reordering on
+the real transport.

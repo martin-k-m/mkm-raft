@@ -27,6 +27,9 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
+- A snapshot that took longer than an election timeout never installed, and a peer
+  that stopped answering collected messages without limit. See
+  [docs/BUGS.md](docs/BUGS.md) §24 and §25.
 - With snapshots on, a write could wait for the next heartbeat while every node
   was idle. See [docs/BUGS.md](docs/BUGS.md) §20.
 - A leader repairs a long conflicting log a term at a time, not an entry at a time.

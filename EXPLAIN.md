@@ -114,7 +114,7 @@ simulator also checks each claim at the moment it is made.
 ## What is not covered
 
 - The disk is a model. It follows what POSIX promises, not any one filesystem,
-  and it does not model bit rot, a failing fsync or a full disk.
+  and it does not model bit rot. Failing operations are in `TestSimDiskErrors`.
 - The simulator replaces the network layer (`internal/transport`) and the event
   loop's `select`. The tests that use real sockets cover those.
 - A snapshot travels in one message. Large state would need it in pieces.
