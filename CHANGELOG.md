@@ -12,6 +12,9 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
+- One malformed command sent to the RPC port was committed and then stopped every
+  node, again on each restart. It is now refused before it enters the log, and
+  one already in a log is skipped. See [docs/BUGS.md](docs/BUGS.md) §19.
 - A process crash between a write and its fsync, followed by a power cut, could
   lose an acknowledged entry or a granted vote, because recovery trusted what it
   read back without syncing it. Recovery now syncs the log before returning. A

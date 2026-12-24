@@ -52,34 +52,42 @@ func New() *FSM {
 	return &FSM{data: map[string][]byte{}}
 }
 
-// Apply decodes and executes one committed command. A nil or empty cmd (a
-// leader's no-op entry, appended on election — see raft.Node.becomeLeader)
-// is a valid no-op here too.
-func (f *FSM) Apply(cmd []byte) error {
+// Validate reports whether Apply can execute cmd. It looks only at the bytes, so
+// every node gives the same answer for the same command.
+func Validate(cmd []byte) error {
 	if len(cmd) == 0 {
-		return nil
+		return nil // a leader's no-op, see Apply
 	}
 	switch opType(cmd[0]) {
 	case opPut:
 		if len(cmd) < 5 {
 			return fmt.Errorf("fsm: truncated put command")
 		}
-		keyLen := binary.BigEndian.Uint32(cmd[1:5])
-		if uint32(len(cmd)-5) < keyLen {
+		if uint32(len(cmd)-5) < binary.BigEndian.Uint32(cmd[1:5]) {
 			return fmt.Errorf("fsm: put command shorter than its declared key length")
 		}
-		key := string(cmd[5 : 5+keyLen])
-		value := append([]byte(nil), cmd[5+keyLen:]...)
-		f.mu.Lock()
-		f.data[key] = value
-		f.mu.Unlock()
 	case opDelete:
-		key := string(cmd[1:])
-		f.mu.Lock()
-		delete(f.data, key)
-		f.mu.Unlock()
 	default:
 		return fmt.Errorf("fsm: unknown command type %d", cmd[0])
+	}
+	return nil
+}
+
+// Apply decodes and executes one committed command. A nil or empty cmd (a
+// leader's no-op entry, appended on election — see raft.Node.becomeLeader)
+// is a valid no-op here too. A command that Validate refuses changes nothing.
+func (f *FSM) Apply(cmd []byte) error {
+	if err := Validate(cmd); err != nil || len(cmd) == 0 {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch opType(cmd[0]) {
+	case opPut:
+		keyLen := binary.BigEndian.Uint32(cmd[1:5])
+		f.data[string(cmd[5:5+keyLen])] = append([]byte(nil), cmd[5+keyLen:]...)
+	case opDelete:
+		delete(f.data, string(cmd[1:]))
 	}
 	return nil
 }
