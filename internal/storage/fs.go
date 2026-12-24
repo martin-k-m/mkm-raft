@@ -3,6 +3,8 @@ package storage
 import (
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 )
 
 // File is the part of an open file that storage uses.
@@ -54,24 +56,40 @@ func (osFS) ReadFile(name string) ([]byte, error) { return os.ReadFile(name) }
 
 func (osFS) Rename(oldName, newName string) error { return os.Rename(oldName, newName) }
 
-// SyncDir fsyncs a directory so a rename inside it is durable. Opening a
-// directory for reading is not portable to Windows, where a rename over an
-// existing name is already ordered, so a failure to open is not an error here.
+// SyncDir fsyncs a directory so that a file created or renamed inside it is
+// durable. Windows cannot fsync a directory, so there it does nothing. Anywhere
+// else a failure is an error: the caller is about to rely on the name.
 func (osFS) SyncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	d, err := os.Open(dir)
 	if err != nil {
-		return nil
+		return err
 	}
 	defer d.Close()
-	if err := d.Sync(); err != nil {
-		return nil
-	}
-	return nil
+	return d.Sync()
 }
 
-// MakeDir creates a data directory and any missing parents, durably.
+// MakeDir creates a data directory and any missing parents, durably. Without
+// this a power cut could take a new data directory away with everything the
+// node had fsynced inside it.
 func MakeDir(dir string) error { return makeDir(dir, osFS{}.SyncDir) }
 
+// makeDir syncs each directory's name before making anything inside it. So
+// after a crash at any point only the deepest one that exists can be unsynced,
+// and that is the one the next start syncs again.
 func makeDir(dir string, sync func(string) error) error {
-	return os.MkdirAll(dir, 0o755)
+	dir = filepath.Clean(dir)
+	parent := filepath.Dir(dir)
+	if _, err := os.Stat(dir); os.IsNotExist(err) && parent != dir {
+		if err := makeDir(parent, sync); err != nil {
+			return err
+		}
+	}
+	// Reports a dir that exists and is not a directory, and any other failure.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return sync(parent)
 }
