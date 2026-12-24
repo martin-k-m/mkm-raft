@@ -175,12 +175,12 @@ func run(ctx context.Context, n int, short bool) (err error) {
 	}
 
 	// 3. Restart it, make it the leader, and read everything back from it.
+	w.stop()
+	missed := w.count() - atFailover
 	restartedAt := time.Now()
 	if err := c.launch(leader); err != nil {
 		return err
 	}
-	w.stop()
-	missed := w.count() - atFailover
 	fmt.Printf("restart node %d: it missed at least %d writes, so it needs a snapshot from the leader\n", leader, missed)
 	if err := c.makeLeader(ctx, leader); err != nil {
 		return err
