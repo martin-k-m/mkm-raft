@@ -36,10 +36,10 @@ thrown away, and the log is rewritten before the node runs.
 - **The real code.** The same `Server` methods the event loop calls, the same
   storage code and the same Raft core.
 - **A fake clock and network.** Messages are lost, duplicated, delayed,
-  reordered and replayed. Partitions come and go. Membership changes in a third
-  of runs.
+  reordered and replayed. Partitions come and go. Leadership is handed over.
+  In a third of runs the membership changes and learners join.
 - **A fake disk** (`sim_disk_test.go`). It loses power between any two
-  operations. Bytes that were not fsynced may be gone or half written. A new or
+  operations. Bytes that were not fsynced may be gone, half written or zero. A new or
   renamed file whose directory was not fsynced may not be there, and two such
   renames may persist in either order.
 - **One seed decides everything.** A failing seed fails the same way again.
@@ -63,11 +63,12 @@ After every event:
 At the end of a run all faults heal, and then:
 
 - The cluster must agree again (nothing is stuck).
+- A request still waiting on a node that never restarted must be answered, with
+  no new writes to help it. The exception is a removed node that was never told.
 - Every key is read back from the current leader. A leader can still change at
   this point (there is no pre-vote), so after an error or a slow answer the read
   is asked again, until one succeeds or 1,500 ticks pass. The value it returns
   goes into the history.
-- A request still waiting on a voter that never restarted must be answered.
 - The whole client history must be **linearizable**: explainable by one copy of
   the data handling one request at a time.
 
@@ -78,9 +79,14 @@ checker accepts either.
 
 `tools/planted_bugs.py` puts bugs back one at a time, in a copy of the
 repository, and runs the simulator on each. A bug the simulator does not report
-would mean a clean run says nothing about that kind of mistake. One of them, an
-old AppendEntries from below the snapshot, is not reached by the random
-schedules. Only a unit test catches it (`internal/raft/repair_test.go`).
+would mean a clean run says nothing about that kind of mistake. Four of them are
+out of its reach and only a unit test catches them: two need rare messages
+(`internal/raft/repair_test.go`), and two sit in the real disk code that the
+simulator replaces (`internal/storage/fs_test.go`).
+
+A clean result can also be the simulator's own fault. It once wrote extra entries
+at the end of each run, which hid requests that were never answered
+([BUGS.md](docs/BUGS.md) §15).
 
 `sim_steps_test.go` is the other half. It does not rely on luck: it repeats one
 scripted install ten times, cutting power at each of the ten operations above.
@@ -105,6 +111,8 @@ simulator also checks each claim at the moment it is made.
 - The simulator replaces the network layer (`internal/transport`) and the event
   loop's `select`. The tests that use real sockets cover those.
 - A snapshot travels in one message. Large state would need it in pieces.
-- The real disk code ignores an error from fsyncing a directory, because
-  Windows cannot do it. The simulator's disk never returns one.
+- The simulator only cuts power. It does not kill the process and leave the
+  machine running, which keeps unsynced writes readable for a while.
+- On Windows a directory cannot be fsynced, so a file name is not known to be
+  durable there.
 - Many random runs are evidence, not a proof.

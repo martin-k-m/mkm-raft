@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-quorum has not cut a release yet. Fixes land on `main`; there are no
-maintenance branches.
+Fixes land on `main`. The one release, v0.1.0, does not get them, and there are
+no maintenance branches.
 
 ## Reporting a vulnerability
 

@@ -23,6 +23,11 @@ milestones are done, and they ship together as 0.1.0.
   requests were never answered; two membership bugs could leave the cluster
   unable to elect anyone; and a new log file's name was not synced. See
   [docs/BUGS.md](docs/BUGS.md) §9 to §14.
+- Three more, found in review: a write or read whose log entry was discarded
+  could wait for ever; a late rejection from a removed node started an endless
+  exchange; and directory fsync errors were ignored, with a new data directory
+  never synced. A node now refuses to run if a directory cannot be fsynced,
+  except on Windows. See [docs/BUGS.md](docs/BUGS.md) §15 to §17.
 
 ### Added
 
