@@ -1,6 +1,6 @@
 # mkm-raft
 
-**mkm-raft is a key-value store in Go that replicates every write across a cluster with the Raft consensus algorithm, written from the protocol up.** It runs on 3 or 5 nodes and offers `get`, `put` and `delete`, linearizable on single keys.
+**A key-value store in Go that copies every write across 3 or 5 nodes with the Raft consensus algorithm, written from the protocol up.** It offers `get`, `put` and `delete` on single keys, and a live dashboard where you can stop the leader and watch an election.
 
 The project used to be named quorum. The command, the Go module and the dashboard page still use that name.
 
@@ -21,7 +21,7 @@ git clone https://github.com/martin-k-m/mkm-raft && cd mkm-raft
 docker compose up --build   # then open http://localhost:8080
 ```
 
-Claude Code helped build this project.
+Built with Claude Code.
 
 ## Also here
 
