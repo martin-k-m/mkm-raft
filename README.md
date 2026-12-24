@@ -6,7 +6,7 @@ The project used to be named quorum. The command, the Go module and the dashboar
 
 [![CI](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml/badge.svg)](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml)
 
-**Measured:** 200 randomized schedules with partitions, a lossy network and crash restarts, 48,150 operations, 0 violations (nightly soak, figures from 22 December 2026). [All results](#how-it-was-tested).
+**Known bugs:** `main` has safety and data-loss bugs that these tests did not catch. Fixes are in [PR 19](https://github.com/martin-k-m/mkm-raft/pull/19) and [PR 20](https://github.com/martin-k-m/mkm-raft/pull/20). [Test results](#how-it-was-tested).
 
 <img src="docs/img/dashboard.png" width="640" alt="The cluster dashboard: node 3 is stopped, node 2 leads term 2, and a write has committed on the two remaining nodes">
 
