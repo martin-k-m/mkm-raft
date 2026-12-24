@@ -802,7 +802,8 @@ func (w *sim) stuck() *simCall {
 			continue
 		}
 		node := n.srv.node
-		knowsItLeft := !node.ConfChangeInFlight() && !node.Config().IsVoter(c.node)
+		cfg := node.Config()
+		knowsItLeft := !node.ConfChangeInFlight() && !cfg.IsVoter(c.node) && !cfg.IsLearner(c.node)
 		if slices.Contains(voters, c.node) || knowsItLeft {
 			return c
 		}

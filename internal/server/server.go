@@ -674,13 +674,13 @@ func (s *Server) propose(batch []proposeReq, pending map[uint64]pendingEntry) {
 	// index first+i.
 	for i, r := range batch {
 		resp := r.resp
-		await(pending, first+uint64(i), pendingEntry{term: term, resolve: func(applied bool) {
+		pending[first+uint64(i)] = pendingEntry{term: term, resolve: func(applied bool) {
 			if !applied {
 				resp <- proposeResult{err: errors.New("server: proposal was not seen to commit (this node lost leadership, stopped, or installed a snapshot over it)")}
 				return
 			}
 			resp <- proposeResult{applied: true}
-		}})
+		}}
 	}
 }
 
@@ -696,9 +696,9 @@ func (s *Server) addLearner(req learnerReq, pending map[uint64]pendingEntry) {
 		req.resp <- confResult{leader: s.node.Lead(), err: err}
 		return
 	}
-	await(pending, idx, pendingEntry{term: term, resolve: func(applied bool) {
+	pending[idx] = pendingEntry{term: term, resolve: func(applied bool) {
 		req.resp <- confResult{index: idx, done: applied}
-	}})
+	}}
 }
 
 // changeMembership: a membership change is a log entry like any other, so it
@@ -714,9 +714,9 @@ func (s *Server) changeMembership(req confReq, pending map[uint64]pendingEntry) 
 		req.resp <- confResult{leader: s.node.Lead(), err: err}
 		return
 	}
-	await(pending, idx, pendingEntry{term: term, resolve: func(applied bool) {
+	pending[idx] = pendingEntry{term: term, resolve: func(applied bool) {
 		req.resp <- confResult{index: idx, done: applied}
-	}})
+	}}
 }
 
 // transfer appends nothing and persists nothing: the leader only records the
@@ -756,24 +756,14 @@ func (s *Server) read(req getReq, pending map[uint64]pendingEntry) {
 	idx := s.node.LastIndex() + 1
 	s.node.Step(raft.Message{Type: raft.MsgProp, Entries: []raft.Entry{{Data: nil}}})
 	s.afterStep(before)
-	await(pending, idx, pendingEntry{term: term, resolve: func(applied bool) {
+	pending[idx] = pendingEntry{term: term, resolve: func(applied bool) {
 		if !applied {
 			req.resp <- getResult{err: errors.New("server: read barrier was not seen to commit (this node lost leadership, stopped, or installed a snapshot over it)")}
 			return
 		}
 		v, ok := s.fsm.Get(req.key)
 		req.resp <- getResult{value: v, found: ok}
-	}})
-}
-
-// await registers who is waiting on index. A node that loses leadership and
-// wins it back can append at an index somebody is still waiting on; that entry
-// is gone, so its caller is answered now instead of being forgotten.
-func await(pending map[uint64]pendingEntry, index uint64, pe pendingEntry) {
-	if old, ok := pending[index]; ok {
-		old.resolve(false)
-	}
-	pending[index] = pe
+	}}
 }
 
 // acceptingProposals reports whether this node will append a client entry
@@ -904,9 +894,35 @@ func (s *Server) applyCommitted(pending map[uint64]pendingEntry) []func() {
 		if idx <= s.lastApplied {
 			delete(pending, idx)
 			resolved = append(resolved, func() { pe.resolve(false) })
+			continue
+		}
+		// Nor may a request wait for an entry this node will never see commit.
+		// Answering here, and not when the log next reaches idx, matters: on a
+		// quiet cluster it may never reach it.
+		if !s.canStillApply(idx, pe.term) {
+			delete(pending, idx)
+			resolved = append(resolved, func() { pe.resolve(false) })
 		}
 	}
 	return resolved
+}
+
+// canStillApply reports whether an entry this node appended at index in term
+// may still be applied here. It cannot be once a new leader's entries replaced
+// it, or once this node has left the cluster and nobody tells it what commits.
+func (s *Server) canStillApply(index, term uint64) bool {
+	log := s.node.Entries() // log[0] stands for the last entry the snapshot covers
+	if index <= log[0].Index {
+		return true
+	}
+	if index > s.node.LastIndex() || log[index-log[0].Index].Term != term {
+		return false
+	}
+	if s.node.Role() == raft.Leader || s.node.ConfChangeInFlight() {
+		return true
+	}
+	cfg := s.node.Config()
+	return cfg.IsVoter(s.cfg.ID) || cfg.IsLearner(s.cfg.ID)
 }
 
 // installSnapshot adopts a snapshot a leader sent because this node had fallen
