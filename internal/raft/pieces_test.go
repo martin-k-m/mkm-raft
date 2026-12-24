@@ -100,3 +100,37 @@ func TestAHeartbeatAnswerDoesNotRewindAFollower(t *testing.T) {
 		t.Fatalf("next went from %d back to %d", before, leader.next[3])
 	}
 }
+
+// Until its removal commits a node may campaign, and it wins if its log is the
+// longest. So it has to keep hearing from the leader until then. Otherwise two
+// such nodes with different logs can take turns leading, each undoing what the
+// other had sent of its log.
+func TestANodeBeingRemovedKeepsHearingFromTheLeader(t *testing.T) {
+	net := newNetwork(t, 1, 2, 3)
+	net.campaign(1)
+	leader, leaving := net.nodes[1], net.nodes[3]
+	if _, err := leader.ProposeConfChange([]uint64{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	for leader.Config().IsJoint() { // node 3 agrees to its removal, node 2 is slow
+		sent := leader.ReadMessages()
+		if len(sent) == 0 {
+			t.Fatal("the joint entry never committed")
+		}
+		net.deliver(sent...)
+		net.deliver(append(net.nodes[2].ReadMessages(), leaving.ReadMessages()...)...)
+	}
+	net.isolate(2) // so the final entry cannot commit
+	for range 10 * leaving.baseElection {
+		leader.Tick()
+		leaving.Tick()
+		net.deliver(to(3, leader.ReadMessages())...)
+		net.deliver(to(1, leaving.ReadMessages())...)
+		if leaving.Role() != Follower {
+			t.Fatal("the node being removed heard nothing and started an election")
+		}
+	}
+	if leader.ConfChangeInFlight() == false {
+		t.Fatal("the change committed, so this shows nothing")
+	}
+}

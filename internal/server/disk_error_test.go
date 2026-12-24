@@ -22,7 +22,8 @@ func TestSimWideClusters(t *testing.T) {
 // Room for about two of the simulator's writes in a message, so a node that is
 // behind catches up in many pieces.
 func TestSimSmallMessages(t *testing.T) {
-	simSchedules(t, *simSeeds, func(w *sim) { w.maxMessage, w.wide, w.threshold = 30, w.seed%2 == 0, w.threshold*4 })
+	// A quarter of the schedules, since each takes several times as long.
+	simSchedules(t, *simSeeds/4, func(w *sim) { w.maxMessage, w.wide, w.threshold = 30, w.seed%2 == 0, w.threshold*4 })
 }
 
 func TestSimWideClustersWithDiskErrors(t *testing.T) {
