@@ -83,6 +83,7 @@ type simStats struct {
 	crashes, crashesInRecovery int
 	crashesInInstall           int
 	membershipChanges          int
+	learners, transfers        int
 	cutDuring                  map[string]int
 }
 
@@ -96,6 +97,8 @@ func (a *simStats) add(b simStats) {
 	a.crashesInRecovery += b.crashesInRecovery
 	a.crashesInInstall += b.crashesInInstall
 	a.membershipChanges += b.membershipChanges
+	a.learners += b.learners
+	a.transfers += b.transfers
 	if a.cutDuring == nil {
 		a.cutDuring = map[string]int{}
 	}
@@ -115,6 +118,7 @@ type faultMix struct {
 	patience              int     // ticks a client waits before it gives up
 	churn                 float64 // chance per tick of a membership change
 	replay                float64 // chance per tick that an old message arrives again
+	transfer              float64 // chance per tick of a leadership transfer
 }
 
 func drawMix(rng *rand.Rand) faultMix {
@@ -129,6 +133,7 @@ func drawMix(rng *rand.Rand) faultMix {
 		patience:  15 + rng.Intn(70),
 		churn:     0.005 + 0.055*rng.Float64(),
 		replay:    0.5 * rng.Float64(),
+		transfer:  0.02 * rng.Float64(),
 	}
 }
 
@@ -583,8 +588,29 @@ func (w *sim) faults() {
 		n.disk.aim = w.rng.Intn(12)
 	}
 
-	if w.reconfigures() && w.rng.Float64() < w.mix.churn {
+	if w.rng.Float64() < w.mix.transfer {
 		if n := w.target(); n != nil && n.srv.node.Role() == raft.Leader {
+			to := w.ids[w.rng.Intn(len(w.ids))]
+			resp := make(chan transferResult, 1)
+			w.run(n, false, func(s *Server) { s.transfer(transferReq{to: to, resp: resp}) })
+			if n.srv != nil && n.srv.node.Transferee() == to {
+				w.stats.transfers++
+				w.note("transfer %d>%d", n.id, to)
+			}
+		}
+	}
+
+	if w.reconfigures() && w.rng.Float64() < w.mix.churn {
+		if n := w.target(); n != nil && n.srv.node.Role() == raft.Leader && w.rng.Intn(4) == 0 {
+			id := w.ids[w.rng.Intn(len(w.ids))]
+			resp := make(chan confResult, 1)
+			before := n.srv.node.LastIndex()
+			w.run(n, false, func(s *Server) { s.addLearner(learnerReq{ids: []uint64{id}, resp: resp}, n.pending) })
+			if n.srv != nil && n.srv.node.LastIndex() > before {
+				w.stats.learners++
+				w.note("learner %d", id)
+			}
+		} else if n != nil && n.srv.node.Role() == raft.Leader {
 			perm := w.rng.Perm(len(w.ids))
 			var next []uint64
 			for _, i := range perm[:2+w.rng.Intn(4)] {
@@ -876,8 +902,8 @@ func TestSimCrashSchedules(t *testing.T) {
 	}
 	failed := len(failures)
 	t.Logf("sim: seeds %d-%d, %d schedules, %d with a violation", *simSeedBase, *simSeedBase+int64(*simSeeds)-1, total.seeds, failed)
-	t.Logf("sim: %d client operations (%d in doubt), %d compactions, %d snapshots installed, %d membership changes",
-		total.ops, total.inDoubt, total.compactions, total.installs, total.membershipChanges)
+	t.Logf("sim: %d client operations (%d in doubt), %d compactions, %d snapshots installed, %d membership changes, %d learners added, %d leadership transfers",
+		total.ops, total.inDoubt, total.compactions, total.installs, total.membershipChanges, total.learners, total.transfers)
 	t.Logf("sim: %d power cuts, %d while installing a leader's snapshot, %d during recovery", total.crashes, total.crashesInInstall, total.crashesInRecovery)
 	steps := make([]string, 0, len(total.cutDuring))
 	for k := range total.cutDuring {
