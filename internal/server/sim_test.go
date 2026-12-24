@@ -158,6 +158,8 @@ type sim struct {
 	clock     int64 // orders client calls and returns
 	healing   bool
 
+	badCommands bool // the test puts unreadable commands in the log on purpose
+
 	calls   []*simCall
 	history []checker.Op
 
@@ -386,7 +388,7 @@ func (w *sim) applied(n *simNode, e raft.Entry) {
 	switch {
 	case i == len(w.canon)+1:
 		if e.Type == raft.EntryNormal {
-			if err := w.ref.Apply(e.Data); err != nil {
+			if err := w.ref.Apply(e.Data); err != nil && !w.badCommands {
 				w.fail("unreadable command at index %d: %v", i, err)
 			}
 		}

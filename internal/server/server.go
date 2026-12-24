@@ -386,7 +386,12 @@ func (s *Server) Sender() *transport.Sender { return s.sender }
 // Propose submits a command to be replicated. It blocks until the command is
 // committed and applied on this node, or is rejected because this node is not
 // currently the leader (in which case leaderHint, if nonzero, names who is).
+//
+// A malformed command is refused here, before it can enter the log.
 func (s *Server) Propose(data []byte) (ok bool, leaderHint uint64, err error) {
+	if err := fsm.Validate(data); err != nil {
+		return false, 0, err
+	}
 	resp := make(chan proposeResult, 1)
 	select {
 	case s.proposeCh <- proposeReq{data: data, resp: resp}:
@@ -876,9 +881,11 @@ func (s *Server) applyCommitted(pending map[uint64]pendingEntry) []func() {
 		// and handing its encoded membership to the fsm would be decoded as
 		// a garbage command.
 		if e.Type == raft.EntryNormal {
-			if err := s.fsm.Apply(e.Data); err != nil {
-				panic(fmt.Sprintf("server: fsm apply failed for a committed entry, state machine is now suspect: %v", err))
-			}
+			// The error means the command is malformed, and it changed nothing.
+			// Propose refuses those, but a log from before it did may hold one.
+			// The bytes alone decide it, so every node skips the same entries.
+			// Stopping instead would stop them all, again on every restart.
+			_ = s.fsm.Apply(e.Data)
 		}
 		if pe, ok := pending[s.lastApplied]; ok {
 			delete(pending, s.lastApplied)
@@ -982,7 +989,13 @@ type rpcFacade Server
 // Step is the inbound half of the peer-to-peer protocol: transport.Sender on
 // another node calls this to deliver one raft.Message. It only enqueues —
 // the event loop, and only the event loop, ever calls raft.Node.Step.
+//
+// Hup and Prop are local events that no peer sends. Taking a Prop here would
+// let a command into the log without the check in Propose.
 func (f *rpcFacade) Step(msg raft.Message, ack *bool) error {
+	if msg.Type == raft.MsgHup || msg.Type == raft.MsgProp {
+		return fmt.Errorf("server: %v is not a message between nodes", msg.Type)
+	}
 	s := (*Server)(f)
 	select {
 	case s.inbox <- msg:

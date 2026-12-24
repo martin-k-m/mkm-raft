@@ -8,7 +8,7 @@ linearizability checker, and four were bugs in the testing apparatus itself
 rather than in the store. None of those eight were caught by reading the code,
 and I had read all of it. §9 to §14 came later, with the crash simulator
 described in [EXPLAIN.md](../EXPLAIN.md). §9 was first spotted by reading the
-snapshot code. §15 to §18 came from a review that read the code against the
+snapshot code. §15 to §19 came from a review that read the code against the
 simulator and looked for what the simulator could not see.
 
 **A note on commit hashes.** `quorum` is committed one milestone at a time,
@@ -732,6 +732,21 @@ Put back, the crash simulator reports it in 45 of 5,000 schedules.
 
 **Not fixed:** an fsync that *fails*. The node stops, but the kernel may drop the
 data and report the next fsync, the one in recovery, as fine.
+
+## 19. One malformed command stopped the whole cluster
+
+The leader logged whatever bytes a client sent. If they were not a valid command,
+applying the entry stopped the node. The entry was committed, so it stopped every
+node, and did so again after each restart. The command line never sends such
+bytes, but anything that can reach the port could.
+
+Found by reading the code. The simulator only sends valid commands.
+
+**Fix:** `Propose` refuses a malformed command before it enters the log, and the
+peer port no longer accepts proposals, which would go around that check. A bad
+entry already in a log is skipped. Only its bytes decide that, so every node
+skips the same ones. All nodes need this version: an older one still stops.
+Pinned by `internal/server/malformed_test.go`.
 
 ## What has not been found
 
