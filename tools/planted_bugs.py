@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Put each bug back and check that the crash simulator notices.
+
+A simulator that reports no violations means nothing until it has been seen to
+report one. For every bug below this copies the repository to a temporary
+folder, edits the copy, and runs the simulator on it. The bug counts as caught
+when some schedule reports a violation.
+
+Some bugs are out of the random schedules' reach: they need a rare chain of
+events, or they sit in code the simulated disk replaces. Those are listed in
+UNIT_TEST_ONLY and have to fail the Raft or storage unit tests instead.
+
+    python3 tools/planted_bugs.py
+    python3 tools/planted_bugs.py --seeds 20000 --only "vote not saved"
+"""
+
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RAFT, LOG, SNAP = "internal/raft/raft.go", "internal/raft/log.go", "internal/raft/snapshot.go"
+SERVER = "internal/server/server.go"
+DISK, DISKSNAP = "internal/storage/storage.go", "internal/storage/snapshot.go"
+REALDISK = "internal/storage/fs.go"
+
+SAVE = """	if err := s.store.SaveSnapshot(s.node.Snapshot()); err != nil {
+		panic(fmt.Sprintf("server: durable snapshot write failed, cannot safely continue: %v", err))
+	}
+"""
+REWRITE = """	if err := s.store.Compact(s.node.SnapshotIndex(), s.node.Term(), s.node.VotedFor(), s.node.Entries()[1:]); err != nil {
+		panic(fmt.Sprintf("server: durable log compaction failed, cannot safely continue: %v", err))
+	}
+"""
+NOTE = """	// After the snapshot is durable, and only then. Reversed, a crash between
+	// the two loses every entry the snapshot was meant to replace.
+"""
+
+# (name, where it came from, file, text to replace, replacement)
+# "found" bugs were in the code before the simulator and are put back as they
+# were. "planted" ones are mistakes that are easy to make and were never here.
+BUGS = [
+    ("installed snapshot acknowledged as the whole log", "found", SNAP,
+     "Match: s.Index})", "Match: n.log.lastIndex()})"),
+    ("repeated snapshot acknowledged as the whole log", "found", SNAP,
+     "Match: n.log.committed})", "Match: n.log.lastIndex()})"),
+    ("old append below the snapshot acknowledged as the whole log", "found", LOG,
+     "return lastNew, true\n\t}\n\tif !l.matchTerm", "return l.lastIndex(), true\n\t}\n\tif !l.matchTerm"),
+    ("interrupted install not finished at startup", "found", SERVER,
+     "if snap != nil && len(entries) > 0 && entries[0].Index <= snap.Index {", "if false {"),
+    ("log that contradicts the snapshot kept at startup", "found", RAFT,
+     "if e.Index == n.log.offset() && e.Term != n.log.term(e.Index) {", "if e.Index == 0 {"),
+    ("request skipped by a snapshot never answered", "found", SERVER,
+     "if idx <= s.lastApplied {", "if idx == 0 {"),
+    ("request whose entry was thrown away never answered", "found", SERVER,
+     "if !s.canStillApply(idx, pe.term) {", "if false {"),
+    ("removed node with the longest log will not campaign", "found", RAFT,
+     "return i > n.log.committed && n.configAt(i-1).IsVoter(n.id)", "return i == 1<<63 && n.configAt(i-1).IsVoter(n.id)"),
+    ("newer candidate ignored by a node with an old configuration", "found", RAFT,
+     "!n.config.IsVoter(m.From) && !n.log.newer(m.LogIndex, m.LogTerm)", "!n.config.IsVoter(m.From)"),
+    ("new log file's directory entry not synced", "found", DISK,
+     "if err := fsys.SyncDir(filepath.Dir(path)); err != nil {",
+     "if err := func() error { _ = filepath.Dir(path); return nil }(); err != nil {"),
+    ("stranger's rejection answered from an impossible index", "found", RAFT,
+     "if n.next[to] == 0 {", "if false {"),
+    ("directory fsync error dropped", "found", REALDISK,
+     "\tif err != nil {\n\t\treturn err\n\t}\n\tdefer d.Close()", "\tif err != nil {\n\t\treturn nil\n\t}\n\tdefer d.Close()"),
+    ("new data directory's name not synced", "found", REALDISK,
+     "return sync(parent)", "return nil"),
+    ("install keeps conflicting log entries", "planted", SNAP,
+     "if n.log.matchTerm(s.Index, s.Term) {", "if n.log.has(s.Index) {"),
+    ("snapshot index not saved", "planted", DISKSNAP,
+     "binary.BigEndian.PutUint64(body[0:8], s.Index)", "binary.BigEndian.PutUint64(body[0:8], 0)"),
+    ("log shortened before the snapshot is saved", "planted", SERVER,
+     SAVE + NOTE + REWRITE, REWRITE + SAVE),
+    ("snapshot renamed into place without fsync", "planted", DISKSNAP,
+     'if err := f.Sync(); err != nil {\n\t\tf.Close()\n\t\treturn fmt.Errorf("storage: fsync snapshot',
+     'if err := error(nil); err != nil {\n\t\tf.Close()\n\t\treturn fmt.Errorf("storage: fsync snapshot'),
+    ("snapshot rename without directory fsync", "planted", DISKSNAP,
+     'rename snapshot into place: %w", err)\n\t}\n\treturn s.fs.SyncDir(filepath.Dir(s.path))',
+     'rename snapshot into place: %w", err)\n\t}\n\treturn nil'),
+    ("snapshot does not carry the membership", "planted", SNAP,
+     "n.base = s.Config\n\tn.snap = s\n\tn.pending = s", "n.snap = s\n\tn.pending = s"),
+    ("vote not saved", "planted", SERVER,
+     "if s.node.Term() != before.term || s.node.VotedFor() != before.vote {", "if s.node.Term() != before.term {"),
+]
+
+UNIT_TEST_ONLY = {
+    "old append below the snapshot acknowledged as the whole log",
+    "stranger's rejection answered from an impossible index",
+    "directory fsync error dropped",
+    "new data directory's name not synced",
+}
+
+SUMMARY = re.compile(r"(\d+) schedules, (\d+) with a violation")
+
+
+def simulate(tree: Path, seeds: int) -> tuple[int, int, str]:
+    """Returns (schedules, schedules with a violation, output)."""
+    run = subprocess.run(
+        ["go", "test", "./internal/server/", "-run", "TestSimCrashSchedules", "-v", "-count=1",
+         f"-quorum.sim.seeds={seeds}", "-timeout", "20m"],
+        cwd=tree, capture_output=True, text=True,
+    )
+    found = SUMMARY.search(run.stdout)
+    if not found:
+        sys.exit(f"the simulator did not run to the end:\n{run.stdout[-3000:]}\n{run.stderr[-3000:]}")
+    return int(found[1]), int(found[2]), run.stdout
+
+
+def unit_tests_fail(tree: Path) -> bool:
+    run = subprocess.run(["go", "test", "./internal/raft/", "./internal/storage/", "-count=1"],
+                         cwd=tree, capture_output=True, text=True)
+    return "--- FAIL" in run.stdout
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--seeds", type=int, default=5000, help="schedules per bug (default %(default)s)")
+    parser.add_argument("--only", help="run only the bugs whose name contains this")
+    args = parser.parse_args()
+    bugs = [b for b in BUGS if not args.only or args.only in b[0]]
+
+    with tempfile.TemporaryDirectory(prefix="planted-") as tmp:
+        tree = Path(tmp) / "tree"
+        shutil.copytree(ROOT, tree, ignore=shutil.ignore_patterns(".git", "dashboard", "lincheck", "node_modules"))
+
+        _, failed, out = simulate(tree, args.seeds)
+        if failed:
+            sys.exit(f"the unchanged code already fails, so nothing below would mean anything:\n{out[-3000:]}")
+        print(f"unchanged code: 0 of {args.seeds} schedules report a violation\n")
+        print(f"{'bug':<62}{'origin':<9}schedules that caught it")
+
+        missed = by_unit_test = 0
+        for name, origin, file, old, new in bugs:
+            path = tree / file
+            clean = path.read_text()
+            if clean.count(old) != 1:
+                sys.exit(f"{name!r}: expected the text exactly once in {file}, found {clean.count(old)}")
+            path.write_text(clean.replace(old, new))
+            total, failed, _ = simulate(tree, args.seeds)
+            result = f"{failed} of {total}"
+            if not failed:
+                if name in UNIT_TEST_ONLY and unit_tests_fail(tree):
+                    by_unit_test += 1
+                    result += "; a unit test catches it"
+                else:
+                    missed += 1
+                    result += "   MISSED"
+            path.write_text(clean)
+            print(f"{name:<62}{origin:<9}{result}", flush=True)
+
+    caught = len(bugs) - missed - by_unit_test
+    print(f"\n{len(bugs)} bugs: {caught} caught by the simulator, {by_unit_test} by a unit test only, {missed} missed")
+    return 1 if missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

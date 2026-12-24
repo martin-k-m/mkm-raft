@@ -42,6 +42,26 @@ jobs:
             -quorum.soak -quorum.soak.seeds=200 -quorum.soak.seedbase=70000 \
             -race -v -timeout 55m
 
+  simulator:
+    name: crash simulator, long run
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: true
+
+      # Without -race: one schedule runs in one goroutine. Rerun a failure with
+      #   go test ./internal/server/ -run TestSimCrashSchedules \
+      #     -quorum.sim.seedbase=<seed> -quorum.sim.seeds=1 -v
+      - name: Crash simulator
+        run: |
+          go test ./internal/server/ -run TestSimCrashSchedules -v -count=1 \
+            -quorum.sim.seeds=200000 -timeout 55m
+
   reconfig-crash:
     name: crash during reconfiguration
     runs-on: ubuntu-latest
@@ -98,8 +118,8 @@ jobs:
       - name: Measurement harness
         run: |
           go test ./internal/server/ \
-            -run 'TestMeasureElectionTime|TestMeasurePartitionHealThroughput' \
-            -quorum.measure -quorum.trials=25 -v -timeout 25m
+            -run 'TestMeasureElectionTime|TestMeasurePartitionHealThroughput|TestMeasureCompactionSweep' \
+            -quorum.measure -quorum.trials=25 -quorum.sweep=5000 -v -timeout 25m
 
   repeat:
     name: full suite, repeated

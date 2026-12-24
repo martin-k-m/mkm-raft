@@ -65,10 +65,10 @@ func TestMeasureElectionTime(t *testing.T) {
 			for trial := 0; trial < *electionTrials; trial++ {
 				func() {
 					servers := cluster(t, nodes, 22000+nodes*100)
+					// The first leader may lose an election before this commits, so
+					// the node to kill is whoever leads afterwards.
+					putThroughLeader(t, servers, fsm.EncodePut([]byte("pre"), []byte("1")), 10*time.Second)
 					leader := awaitLeader(t, servers, 10*time.Second)
-					if ok, _, err := leader.Propose(fsm.EncodePut([]byte("pre"), []byte("1"))); err != nil || !ok {
-						t.Fatalf("trial %d: pre-kill Propose: ok=%v err=%v", trial, ok, err)
-					}
 
 					var survivors []*Server
 					for _, s := range servers {

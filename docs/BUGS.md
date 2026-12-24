@@ -3,11 +3,13 @@
 Real defects found in `quorum`, in the order I found them. Every entry names
 the mechanism, not the category, and names the thing that caught it.
 
-The pattern worth noticing: four of the eight were caught by the
-linearizability checker, and four of the eight were bugs in the testing
-apparatus itself rather than in the store. The eighth is open, and which of
-those two it belongs to is exactly what is not yet known. None of them were caught by reading the code, and I had read
-all of it.
+The pattern worth noticing in §1 to §8: four were caught by the
+linearizability checker, and four were bugs in the testing apparatus itself
+rather than in the store. None of those eight were caught by reading the code,
+and I had read all of it. §9 to §14 came later, with the crash simulator
+described in [EXPLAIN.md](../EXPLAIN.md). §9 was first spotted by reading the
+snapshot code. §15 to §17 came from a review that read the code against the
+simulator and looked for what the simulator could not see.
 
 **A note on commit hashes.** `quorum` is committed one milestone at a time,
 so a bug found while building a milestone and fixed before that milestone
@@ -16,7 +18,7 @@ milestone commit. Where that is the case I say so and point at the earlier
 commit where the defective code is still visible, so the claim is checkable
 rather than something you have to take from the commit message. Bugs 4 through 7
 have their own commits, because each was found after the code it broke had
-already shipped. Bug 8 has no fix commit yet, because it has no fix.
+already shipped.
 
 ---
 
@@ -579,10 +581,143 @@ the runner is simply loaded — and none of this test work answers it.
 
 ---
 
+## 9. A follower claimed entries it had never checked
+
+A follower's reply says "my log matches yours up to here", and the leader counts
+that toward a majority. After a snapshot, three paths answered with the
+follower's *last* index: installing a snapshot, being sent one it already had,
+and receiving an old AppendEntries from below the snapshot. A follower can hold
+leftover entries from a dead leader after the point that was checked. The leader
+then counted copies that did not exist and could commit a write that only it
+held. The third path also let the follower commit and apply the leftovers, so two
+nodes applied different entries at one index.
+
+Spotted by reading the snapshot code, then reached by the crash simulator as a
+state machine safety violation and a history that was not linearizable. It is
+rare: it needs a stale tail, a snapshot sent out of turn and then a commit.
+
+**Fix:** a reply claims only what that message showed to match, or what is
+already committed. Pinned by `internal/raft/repair_test.go`.
+
+## 10. A power cut between saving a snapshot and rewriting the log
+
+Installing a snapshot saves it, then rewrites the log. Losing power between the
+two left the new snapshot beside the old log. On restart, entries past the
+snapshot's index were kept even when the log disagreed with the snapshot at that
+index, so the node held a log whose terms went *down*, and appended after it.
+
+Found by the simulator's log check.
+
+**Fix:** startup drops a log that contradicts the snapshot and finishes the
+rewrite before the node runs.
+
+## 11. Requests that were never answered
+
+A caller of `put` or `get` waits for its log index to apply. Two paths lost the
+caller. A leader's snapshot moved the applied index past it without applying
+anything there. And a node that lost leadership and won it back could append at
+the same index again, replacing the first caller in the map. Both calls blocked
+until the node stopped.
+
+**Fix:** both are now told the outcome is unknown. The first fix for the second
+path answered the old caller only when its index was reused. §15 is what that
+missed, and its fix covers this path too.
+
+Put back, the crash simulator reports the skipped request in 239 of 5,000
+schedules. Counts here and below are from `tools/planted_bugs.py --seeds 5000`
+in CI on 24 December 2026.
+
+## 12. A removed node with the longest log would not campaign
+
+A node applies a configuration when the entry is appended. So a node being
+removed stopped campaigning at once, even while the removal was uncommitted and
+could still be needed. If it held the longest log and the remaining voters
+needed it for the old majority, it would not stand and would not vote for a
+shorter log. Nothing could be elected again.
+
+**Fix:** it may campaign until the removal commits, and the leader tells it when
+it has.
+
+Put back, the crash simulator reports it in 18 of 5,000 schedules.
+
+## 13. A newer candidate was ignored by a node with an old configuration
+
+Vote requests from non-voters were dropped, so that a removed node cannot disturb
+the cluster. A node far behind could hold a configuration from before the
+candidate was added back, and drop its request. If that node's vote was needed,
+nothing could be elected again.
+
+**Fix:** a request from a non-voter is answered when the candidate's log is newer
+than our own.
+
+Put back, the crash simulator reports it in 8 of 5,000 schedules.
+
+## 14. A new log file's name was not made durable
+
+The log was created and fsynced, but its directory never was. POSIX allows a
+power cut to then lose the file, and with it the node's vote and entries. ext4 in
+its default mode usually commits the name with the first fsync, so this may not
+happen there.
+
+**Fix:** fsync the directory when the log is opened.
+
+Put back, the crash simulator reports it in 2,127 of 5,000 schedules.
+
+## 15. A discarded write kept its caller waiting for ever
+
+A leader takes writes, loses leadership, and a new leader overwrites them. The
+callers were answered only when the log reached their index again. If nobody
+wrote anything else, it never did. A leader that removed itself had the same
+problem: nobody tells it what commits after it has left.
+
+This hung `TestBatchedProposalsGetDistinctIndicesInOrder` in CI on 23 December.
+The goroutine dump shows 61 of its 64 writers waiting inside `Propose` for nine
+minutes while all three nodes sat idle. The log does not show the election
+itself. A change of leader is the one path found that leaves callers like this,
+and a scripted test reproduces it: 3 of 4 discarded writes were never answered.
+
+The crash simulator should have found this and could not. After healing the
+faults it wrote filler entries until the log had passed every index ever used,
+and those entries answered the callers by accident. With the filler removed, 113
+of 20,000 schedules reported a request that was never answered.
+
+**Fix:** a caller is told the outcome is unknown as soon as its entry is no
+longer in this node's log, or this node has left the cluster. Pinned by
+`internal/server/abandoned_test.go`. The CI test assumed the leader never
+changes. It now runs the round again if it does.
+
+## 16. A late rejection from a removed node was answered from an impossible index
+
+A leader keeps a next index for each member. A rejection from a node it does not
+track found none, and the next append started at index 2^64 - 1. The node rejects
+that as well, and the two repeat it for the rest of the term. No data is at
+risk; it wastes both nodes' time. An earlier fix covered only the message that
+tells a node it was removed.
+
+Found by reading the code. The simulator does not check for wasted messages.
+
+**Fix:** every append gets a real starting index, whoever it goes to. Pinned by
+`internal/raft/repair_test.go`.
+
+## 17. Directory fsync errors were ignored, and the data directory was not synced
+
+The code that makes a file name durable (§14) returned success when the fsync
+failed, on every system, because Windows cannot do it. A node could then promise
+something that a power cut would take back. Also, `quorum serve` created its data
+directory without syncing the directory above it, so a power cut could remove the
+new directory with everything in it.
+
+Found by reading the code. The simulator replaces this layer, so it cannot see it.
+
+**Fix:** a failure is an error everywhere except Windows, and the node stops.
+A new data directory is synced one level at a time. Pinned by
+`internal/storage/fs_test.go`.
+
 ## What has not been found
 
-After the §5 fix, the randomized soak has not produced a linearizability
-violation in the store itself:
+After the §5 fix, the randomized soak did not produce a linearizability
+violation in the store itself. §9 is one it missed: the crash simulator reached
+it. The soak runs recorded at the time:
 
 ```
 200 randomized schedules (seeds 70000-70199, alternating 3 and 5 nodes),
@@ -614,12 +749,13 @@ That is a weaker statement than it may look, and it is worth saying plainly: it
 means no violation has been found, not that none exists. Every bug on this page
 was invisible until the specific fault that exposed it was added to a harness,
 and the §5 entry is a reminder that a clean result can also mean the harness
-stopped asking the right question. The faults `quorum` injects are still a short
-list: there is no clock skew, no disk-level fault injection beyond the crash-fuzz
-in `internal/storage`, no message reordering or duplication on the real transport
-(the deterministic simulator does both; the real transport does not), and no
-membership change inside the soak — membership churn is exercised separately by
-`TestLinearizabilityAcrossMembershipChanges`, not combined with crash-restart.
+stopped asking the right question. The soak itself injects no clock skew and no
+disk faults, its "crash" is a clean stop that closes the log rather than a power
+cut, does not reorder or duplicate messages, and has no membership
+change inside it. Membership churn is exercised separately by
+`TestLinearizabilityAcrossMembershipChanges`. The crash simulator (§9 to §15)
+covers lost unsynced writes, reordered and duplicated messages and membership
+changes with power cuts, against a model disk and a fake network.
 
 The most likely place for the next real bug, given where the existing four sit,
 is the interaction between a membership change and a crash-restart of a node
@@ -660,6 +796,5 @@ soak does not" rather than passing. That assertion was checked by disabling the
 joint detection and watching the test go red, because a harness that cannot fail
 is the thing §5 on this page is about.
 
-The remaining gaps are unchanged: no clock skew, no disk-level fault injection
-beyond the crash-fuzz in `internal/storage`, and no message reordering or
-duplication on the real transport.
+Still not covered by any harness here: clock skew, a failing `fsync`, a full
+disk, bit rot, and reordering on the real transport.

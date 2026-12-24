@@ -80,11 +80,10 @@ func (lc *liveCluster) all() []*Server {
 	return out
 }
 
-// crashRestart stops node id abruptly and brings a fresh Server up on the
-// same data directory. This is the crash-restart-mid-append case: Stop cuts
-// the loop goroutine off at whatever point it had reached, so the restarted
-// node recovers from whatever internal/storage had actually fsynced, not
-// from a clean shutdown.
+// crashRestart stops node id without telling anyone and brings a fresh Server
+// up on the same data directory. It loses everything held in memory, but it is
+// not a power cut: Stop lets the loop finish its current event and closes the
+// log. Losing power halfway through a write is what the crash simulator does.
 func (lc *liveCluster) crashRestart(id uint64) error {
 	lc.mu.Lock()
 	old := lc.byID[id]

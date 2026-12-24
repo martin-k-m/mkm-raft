@@ -28,7 +28,7 @@ func tempPath(logPath string) string { return logPath + ".snap.tmp" }
 // a crash between the two loses every entry the snapshot was meant to replace.
 func (s *Storage) SaveSnapshot(snap *raft.Snapshot) error {
 	tmp := tempPath(s.path)
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := s.fs.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY)
 	if err != nil {
 		return fmt.Errorf("storage: create snapshot temp: %w", err)
 	}
@@ -43,10 +43,10 @@ func (s *Storage) SaveSnapshot(snap *raft.Snapshot) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("storage: close snapshot: %w", err)
 	}
-	if err := os.Rename(tmp, snapPath(s.path)); err != nil {
+	if err := s.fs.Rename(tmp, snapPath(s.path)); err != nil {
 		return fmt.Errorf("storage: rename snapshot into place: %w", err)
 	}
-	return syncDir(filepath.Dir(s.path))
+	return s.fs.SyncDir(filepath.Dir(s.path))
 }
 
 // LoadSnapshot reads the snapshot beside the log. It returns (nil, nil) when
@@ -54,7 +54,7 @@ func (s *Storage) SaveSnapshot(snap *raft.Snapshot) error {
 // torn tail on the log, a corrupt snapshot cannot be recovered from by dropping
 // it, because the log prefix it replaced is already gone.
 func (s *Storage) LoadSnapshot() (*raft.Snapshot, error) {
-	b, err := os.ReadFile(snapPath(s.path))
+	b, err := s.fs.ReadFile(snapPath(s.path))
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -72,7 +72,7 @@ func (s *Storage) LoadSnapshot() (*raft.Snapshot, error) {
 // The caller must have written the snapshot first.
 func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error {
 	tmp := s.path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
+	f, err := s.fs.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR)
 	if err != nil {
 		return fmt.Errorf("storage: create log temp: %w", err)
 	}
@@ -102,8 +102,8 @@ func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error
 	if err := s.f.Close(); err != nil {
 		return fmt.Errorf("storage: close log before swap: %w", err)
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		reopened, rerr := os.OpenFile(s.path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err := s.fs.Rename(tmp, s.path); err != nil {
+		reopened, rerr := s.fs.OpenFile(s.path, os.O_CREATE|os.O_RDWR)
 		if rerr != nil {
 			return fmt.Errorf("storage: rename compacted log into place: %w (and the original could not be reopened: %v)", err, rerr)
 		}
@@ -111,7 +111,7 @@ func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error
 		s.f = reopened
 		return fmt.Errorf("storage: rename compacted log into place: %w", err)
 	}
-	swapped, err := os.OpenFile(s.path, os.O_CREATE|os.O_RDWR, 0o600)
+	swapped, err := s.fs.OpenFile(s.path, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return fmt.Errorf("storage: reopen compacted log: %w", err)
 	}
@@ -120,22 +120,7 @@ func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error
 		return fmt.Errorf("storage: seek to end of compacted log: %w", err)
 	}
 	s.f = swapped
-	return syncDir(filepath.Dir(s.path))
-}
-
-// syncDir fsyncs a directory so a rename inside it is durable. Opening a
-// directory for reading is not portable to Windows, where a rename over an
-// existing name is already ordered, so a failure to open is not an error here.
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return nil
-	}
-	defer d.Close()
-	if err := d.Sync(); err != nil {
-		return nil
-	}
-	return nil
+	return s.fs.SyncDir(filepath.Dir(s.path))
 }
 
 // --- snapshot encoding -------------------------------------------------------

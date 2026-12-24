@@ -52,6 +52,7 @@ import (
 	"github.com/martin-k-m/quorum/internal/fsm"
 	"github.com/martin-k-m/quorum/internal/raft"
 	"github.com/martin-k-m/quorum/internal/server"
+	"github.com/martin-k-m/quorum/internal/storage"
 )
 
 func main() {
@@ -143,6 +144,7 @@ func runServe(args []string) error {
 	electionTick := fs.Int("election-tick", 10, "ticks of silence before a follower starts an election")
 	heartbeatTick := fs.Int("heartbeat-tick", 2, "ticks between a leader's heartbeats")
 	tickInterval := fs.Duration("tick-interval", 100*time.Millisecond, "wall-clock duration of one logical tick")
+	snapshotThreshold := fs.Uint64("snapshot-threshold", 0, "take a snapshot and shorten the log every this many applied entries; 0 never does")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -165,13 +167,14 @@ func runServe(args []string) error {
 			}
 		}
 	}
-	if err := os.MkdirAll(*data, 0o755); err != nil {
+	if err := storage.MakeDir(*data); err != nil {
 		return fmt.Errorf("create -data dir: %w", err)
 	}
 
 	srv, err := server.New(server.Config{
 		ID: *id, Peers: config, Addrs: addrs, DataDir: *data,
 		ElectionTick: *electionTick, HeartbeatTick: *heartbeatTick, TickInterval: *tickInterval,
+		SnapshotThreshold: *snapshotThreshold,
 	})
 	if err != nil {
 		return err

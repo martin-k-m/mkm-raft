@@ -6,7 +6,9 @@ The project used to be named quorum. The command, the Go module and the dashboar
 
 [![CI](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml/badge.svg)](https://github.com/martin-k-m/mkm-raft/actions/workflows/ci.yml)
 
-**Known bugs:** `main` has safety and data-loss bugs that these tests did not catch, and one malformed command sent to the RPC port stops every node. Fixes are in draft PRs [19](https://github.com/martin-k-m/mkm-raft/pull/19), [20](https://github.com/martin-k-m/mkm-raft/pull/20) and [21](https://github.com/martin-k-m/mkm-raft/pull/21), not merged. [Test results](#how-it-was-tested).
+**Known bugs:** `main` can still lose data when a node restarts after a crash, and one malformed command sent to the RPC port stops every node. Fixes are in draft PRs [20](https://github.com/martin-k-m/mkm-raft/pull/20) and [21](https://github.com/martin-k-m/mkm-raft/pull/21), not merged.
+
+**Measured:** 200 randomized schedules over real sockets, with partitions, a lossy network and node restarts, 0 violations (nightly soak, 24 December 2026). That soak stops nodes cleanly and never cuts power. A separate crash simulator does, on a simulated disk and network: 20,000 schedules, 525,820 power cuts, 0 violations (CI, 24 December 2026). [All results](#how-it-was-tested).
 
 <img src="docs/img/dashboard.png" width="640" alt="The cluster dashboard: node 3 is stopped, node 2 leads term 2, and a write has committed on the two remaining nodes">
 
@@ -124,7 +126,7 @@ A `get` takes the same path. The leader commits an empty entry first and only th
 | [`cmd/quorum`](cmd/quorum) | The command line |
 | [`dashboard`](dashboard) | Separate Go module and web page. No Raft code changed for it |
 
-Also in the store: membership changes by joint consensus, new nodes that can join as learners first, leadership transfer, and log compaction (off by default).
+Also in the store: membership changes by joint consensus, new nodes that can join as learners first, leadership transfer, and log compaction (off by default, turned on with `quorum serve -snapshot-threshold 1000`).
 
 The design and the choices with a real alternative are in [docs/DESIGN.md](docs/DESIGN.md) and [docs/DECISIONS.md](docs/DECISIONS.md).
 
@@ -134,16 +136,17 @@ The design and the choices with a real alternative are in [docs/DESIGN.md](docs/
 
 | Test | Result | When it runs |
 |---|---|---|
-| `go test ./... -race` | 108 top-level tests pass, 0 fail. 5 more need a flag and were skipped | Every pull request and push to main |
-| 3 nodes, one cut off mid-run | Passes in CI. No counts quoted until PRs 19 and 20 merge | Every pull request and push to main |
-| Membership changes during a partition | Passes in CI. No counts quoted until PRs 19 and 20 merge | Every pull request and push to main |
-| Log compaction on | Passes in CI. No counts quoted until PRs 19 and 20 merge | Every pull request and push to main |
-| Soak: 3 and 5 nodes, random partitions, lossy network, crash and restart | Passes in CI. No counts quoted until PRs 19 and 20 merge | Nightly. Figures from 22 December 2026 |
-| Crash while a membership change is in flight | Passes in CI. No counts quoted until PRs 19 and 20 merge | Nightly. Figures from 22 December 2026 |
+| `go test ./... -race` | 123 top-level tests pass, 0 fail. 6 more need a flag and were skipped | Every pull request and push to main |
+| 3 nodes, one cut off mid-run | 25 schedules, 3,003 operations, 0 violations | Every pull request and push to main |
+| Membership changes during a partition | 15 schedules, 2,410 operations, 0 violations | Every pull request and push to main |
+| Log compaction on | 10 schedules, 1,201 operations, 0 violations | Every pull request and push to main |
+| Soak: 3 and 5 nodes, random partitions, lossy network, nodes stopped and restarted (no power cuts) | 200 schedules, 48,129 operations, 0 violations | Nightly. Figures from a run started by hand on 24 December 2026 |
+| A node stopped and restarted while a membership change is in flight | 40 schedules, 6,400 operations, 0 violations | Nightly. Figures from a run started by hand on 24 December 2026 |
+| [Crash simulator](#snapshots-and-power-cuts): power cuts between disk operations | 20,000 schedules, 525,820 power cuts, 0 violations. A run of 200,000 also had 0 | Every pull request and push to main; 200,000 nightly |
 | Torn log | The log is cut at every byte offset. Recovery always gives a clean prefix | Every pull request and push to main |
 | Dashboard | 24 Go tests (with Postgres) and 16 web tests pass | Every pull request and push to main |
 
-These tests never cut power and did not catch the known bugs above. In the runs inspected, the node cut off in the 3-node test was a follower, so that test does not cover leader failure. The soak crashes nodes at random, leaders included.
+The simulator counts come from fixed seeds, so they change whenever the code or the simulator does. The operation counts in rows 2 to 4 were measured on Linux on 23 December 2026. In the runs inspected, the node cut off in the 3-node test was a follower, so that test does not cover leader failure. The soak stops nodes at random, leaders included.
 
 The nightly workflow is not always green. It failed on 5 of its last 40 runs up to 22 December 2026. The latest was a test in the repeated suite that assumed the leader would not change. It was fixed the same day. See [docs/BUGS.md](docs/BUGS.md).
 
@@ -153,13 +156,13 @@ The checker was later extracted into [lincheck](lincheck/), which runs the same 
 
 ### The hard part
 
-The hard part was making "linearizable" something a test can fail. Building the checker turned up three bugs, one in the checker and two in the store.
+The hard part was making "linearizable" something a test can fail. Building the checker turned up three bugs, one in the checker and two in the store. Building a crash simulator later turned up six more, and a review of that work found three.
 
 1. **The checker.** Two operations with the same timestamp each looked like they had to go first. The search then found no valid order where one existed.
 2. **Stale reads.** A leader cut off from the majority kept answering reads from old data. Reads now commit a barrier entry first.
 3. **A lost write reported as success.** Waiting callers were keyed only by log index, and Raft reuses indices. Each waiting call now remembers its term too.
 
-[docs/BUGS.md](docs/BUGS.md) has eight write-ups with the cause, how each was caught and the test that pins it. Bugs 2 and 3 are the serious store bugs. The rest are mostly mistakes in the checker, the test harnesses and the tests, which matter because they decide what a green run means.
+[docs/BUGS.md](docs/BUGS.md) has seventeen write-ups with the cause and how each was caught. Bugs 2, 3 and 9 to 15 are the serious store bugs. Most of the others are mistakes in the checker, the test harnesses and the tests, which matter because they decide what a green run means.
 
 <details>
 <summary>The seven milestones, all done</summary>
@@ -177,6 +180,21 @@ The hard part was making "linearizable" something a test can fail. Building the 
 The plan is in [docs/DESIGN.md](docs/DESIGN.md) section 8. Using `strata` as the storage engine was dropped on purpose; section 10.4 says why.
 
 </details>
+
+## Snapshots and power cuts
+
+With compaction on, a node writes its key-value map to a snapshot every N applied entries and drops the log entries the snapshot covers. A follower that needs a dropped entry is sent the snapshot.
+
+![Disk use and restart load time with and without compaction](docs/img/compaction.svg)
+
+After 50,500 writes of 256 bytes over 200 keys, one node held 14.9 MB without compaction and 124 KB with a snapshot every 1,000 entries. Loading it back from disk took 42 ms against 0.2 ms. The compacted size depends on how far past the last snapshot the run stops: across the four points in the figure it was between 75 KB and 300 KB. This is one node on Linux (WSL2), measured on 23 December 2026, and load time only, without the election that follows a restart. `python3 bench/compaction.py` measures again.
+
+Both steps delete history, so they are tested with a simulator that runs the real server, storage and Raft code on a fake clock, network and disk. It loses power between disk operations, including at each of the ten steps of installing a snapshot. Building it turned up six bugs that the earlier tests had passed, among them a leader counting a follower that did not hold the entry ([docs/BUGS.md](docs/BUGS.md) §9 to §14). [EXPLAIN.md](EXPLAIN.md) says how it works. The simulator and these fixes were built with Claude Code.
+
+```sh
+go test ./internal/server/ -run TestSim -v -quorum.sim.seeds=20000   # prints what it ran
+python3 tools/planted_bugs.py                                        # puts bugs back, one at a time
+```
 
 ## Performance
 
@@ -202,9 +220,12 @@ These were measured with all nodes in one process on one Windows machine, over l
 - A request sent to a leader that has lost its majority waits until the majority returns or the node stops. The command line does not set a timeout.
 - The command line does not follow the leader hint. You retry.
 - No pre-vote and no check-quorum. A cut-off leader keeps calling itself leader, though its writes do not commit.
-- Log compaction is off by default and `quorum serve` has no flag to turn it on, so its log grows without bound and a restart replays all of it. The library setting is `SnapshotThreshold`.
+- Log compaction is off by default. Without `-snapshot-threshold`, the log grows without bound and a restart replays all of it.
+- A snapshot travels to a follower in one message.
+- A node removed from the cluster that misses the news keeps starting elections. The others ignore it, but during the change itself it can depose the leader and stall requests for a while. A request already waiting on such a node waits until it hears or stops.
+- The crash simulator's disk is a model of what POSIX promises. It does not model a failing `fsync`, a full disk or bit rot, and it replaces the network layer. It only cuts power and never kills just the process. On Windows, directories cannot be fsynced.
 - The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
-- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard, test fixes and README changes. The store's non-test code is unchanged.
+- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §17, which v0.1.0 does not have.
 
 ## Related
 

@@ -64,9 +64,9 @@ yet. The commit index is the tempting one because it is the larger number.
 term.** There is no term left to check against, so this looks like a hole. It is
 not: a snapshot is built only from committed entries, so every index it covers
 is already agreed cluster-wide and there is nothing left to disagree about. The
-follower answers with its own last index rather than the tail of the leader's
-message, which keeps the leader's match index monotone when it was sending from
-behind the snapshot.
+follower answers with the higher of its commit index and the end of the
+leader's message. It used to answer with its own last index, which claims
+entries the leader never checked ([BUGS.md](BUGS.md) §9).
 
 **The snapshot is a separate file, and the log is rewritten rather than
 appended to.** Recording "everything below N is void" as one more append-only

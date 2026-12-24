@@ -99,9 +99,11 @@ func (n *Node) stepSnap(m Message) {
 
 	s := m.Snap
 	if s.Index <= n.log.committed {
-		// Already have everything in it. Answer with what we hold so the leader
-		// stops sending snapshots and resumes ordinary replication.
-		n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Match: n.log.lastIndex()})
+		// Already have everything in it. Answer with the commit index so the
+		// leader stops sending snapshots and resumes ordinary replication. Not
+		// with the last index: the entries past the commit index may be left
+		// over from an old leader, and the leader would count them as its own.
+		n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Match: n.log.committed})
 		return
 	}
 	// If the log already holds the snapshot's last entry and agrees on its term,
@@ -117,7 +119,9 @@ func (n *Node) stepSnap(m Message) {
 	n.snap = s
 	n.pending = s
 	n.recomputeConfig()
-	n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Match: n.log.lastIndex()})
+	// Only the snapshot itself has been shown to match. Entries kept after it
+	// are unchecked until an AppendEntries covers them.
+	n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Match: s.Index})
 }
 
 // RestoreSnapshot seeds a node from a snapshot read off disk at startup, before

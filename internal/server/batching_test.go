@@ -14,12 +14,26 @@ import (
 // assigns several log indices instead of one. Index assignment is what resolves
 // a caller's Propose, so getting it wrong would resolve callers against each
 // other's entries rather than fail loudly.
+//
+// The claims are about one leader's log, so a round during which the leader
+// changed is thrown away and run again. See docs/BUGS.md §15.
 func TestBatchedProposalsGetDistinctIndicesInOrder(t *testing.T) {
 	servers := cluster(t, 3, 19960)
-	leader := awaitLeader(t, servers, 5*time.Second)
+	for round := 0; round < 10; round++ {
+		if batchRound(t, awaitLeader(t, servers, 5*time.Second), round) {
+			return
+		}
+	}
+	t.Fatal("the leader changed during every one of 10 rounds")
+}
 
+// batchRound reports whether leader led throughout, and so whether the round
+// checked anything.
+func batchRound(t *testing.T, leader *Server, round int) bool {
+	t.Helper()
 	const writers = 64
-	before := leader.Status().LastIndex
+	before := leader.Status()
+	keyOf := func(i int) []byte { return []byte(fmt.Sprintf("batch%d-%d", round, i)) }
 
 	var wg sync.WaitGroup
 	errs := make(chan error, writers)
@@ -27,8 +41,7 @@ func TestBatchedProposalsGetDistinctIndicesInOrder(t *testing.T) {
 	for i := 0; i < writers; i++ {
 		go func(i int) {
 			defer wg.Done()
-			key := []byte(fmt.Sprintf("batch%d", i))
-			ok, _, err := leader.Propose(fsm.EncodePut(key, []byte(fmt.Sprintf("v%d", i))))
+			ok, _, err := leader.Propose(fsm.EncodePut(keyOf(i), []byte(fmt.Sprintf("v%d", i))))
 			if err != nil {
 				errs <- fmt.Errorf("writer %d: %w", i, err)
 				return
@@ -40,6 +53,11 @@ func TestBatchedProposalsGetDistinctIndicesInOrder(t *testing.T) {
 	}
 	wg.Wait()
 	close(errs)
+	after := leader.Status()
+	if after.Term != before.Term || before.Role != raft.Leader || after.Role != raft.Leader {
+		t.Logf("round %d: the leader changed (term %d to %d), trying again", round, before.Term, after.Term)
+		return false
+	}
 	for err := range errs {
 		t.Fatal(err)
 	}
@@ -47,29 +65,21 @@ func TestBatchedProposalsGetDistinctIndicesInOrder(t *testing.T) {
 	// Every write is present with its own value, which is what a mixed-up index
 	// assignment would break.
 	for i := 0; i < writers; i++ {
-		key := []byte(fmt.Sprintf("batch%d", i))
-		v, ok := leader.fsm.Get(key)
+		v, ok := leader.fsm.Get(keyOf(i))
 		if !ok {
-			t.Fatalf("%s is missing after a concurrent batch", key)
+			t.Fatalf("%s is missing after a concurrent batch", keyOf(i))
 		}
 		if string(v) != fmt.Sprintf("v%d", i) {
-			t.Fatalf("%s = %q, want %q: a caller resolved against another's entry", key, v, fmt.Sprintf("v%d", i))
+			t.Fatalf("%s = %q, want %q: a caller resolved against another's entry", keyOf(i), v, fmt.Sprintf("v%d", i))
 		}
 	}
 
-	// Exactly one entry per write, no duplicates and no gaps.
-	after := leader.Status().LastIndex
-	if after-before != writers {
-		t.Fatalf("log grew by %d for %d writes", after-before, writers)
+	// Exactly one entry per write. With every write present, that also means no
+	// two of them shared an index.
+	if grew := after.LastIndex - before.LastIndex; grew != writers {
+		t.Fatalf("log grew by %d for %d writes", grew, writers)
 	}
-	entries := leader.node.Entries()
-	seen := map[uint64]bool{}
-	for _, e := range entries[1:] {
-		if seen[e.Index] {
-			t.Fatalf("index %d appears twice in the log", e.Index)
-		}
-		seen[e.Index] = true
-	}
+	return true
 }
 
 // The cap is a cap. MaxBatchSize=1 has to reproduce the un-batched path, which
