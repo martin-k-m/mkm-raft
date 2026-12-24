@@ -25,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RAFT, LOG, SNAP = "internal/raft/raft.go", "internal/raft/log.go", "internal/raft/snapshot.go"
 SERVER = "internal/server/server.go"
+READ = "internal/raft/read.go"
 DISK, DISKSNAP = "internal/storage/storage.go", "internal/storage/snapshot.go"
 REALDISK = "internal/storage/fs.go"
 
@@ -90,6 +91,18 @@ BUGS = [
      "n.base = s.Config\n\tn.snap = s\n\tn.pending = s", "n.snap = s\n\tn.pending = s"),
     ("vote not saved", "planted", SERVER,
      "if s.node.Term() != before.term || s.node.VotedFor() != before.vote {", "if s.node.Term() != before.term {"),
+    ("overtaken acknowledgement takes back a newer one", "found", RAFT,
+     "n.match[m.From] = max(n.match[m.From], m.Match)", "n.match[m.From] = m.Match"),
+    ("writes during a snapshot wait for a heartbeat", "found", RAFT,
+     "delete(n.snapSent, m.From)\n\t\tn.sendAppend(m.From)", "delete(n.snapSent, m.From)"),
+    ("read answered without asking a majority", "planted", READ,
+     "!n.config.HasQuorum(func(id uint64) bool { return id == n.id || n.readAck[id] == n.readSent })", "false"),
+    ("read counts answers given before it arrived", "planted", READ,
+     "n.readAck[id] == n.readSent })", "n.readAck[id] != 0 })"),
+    ("read joins the round that is already out", "planted", READ,
+     "return n.readSent + 1, index, true", "return n.readSent, index, true"),
+    ("new leader reads before its first entry commits", "planted", READ,
+     "index = max(n.log.committed, n.termStart)", "index = n.log.committed"),
 ]
 
 UNIT_TEST_ONLY = {
@@ -97,6 +110,11 @@ UNIT_TEST_ONLY = {
     "stranger's rejection answered from an impossible index",
     "directory fsync error dropped",
     "new data directory's name not synced",
+    # These two only cost time, and the simulator checks answers, not speed.
+    "overtaken acknowledgement takes back a newer one",
+    "writes during a snapshot wait for a heartbeat",
+    # Rare: one seed in 5,000 sees it.
+    "read joins the round that is already out",
 }
 
 SUMMARY = re.compile(r"(\d+) schedules, (\d+) with a violation")

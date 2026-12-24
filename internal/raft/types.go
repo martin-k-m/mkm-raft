@@ -49,7 +49,7 @@ type EntryType uint8
 
 const (
 	// EntryNormal is an opaque state-machine command (or, with nil Data, the
-	// no-op a new leader appends and the no-op a read barrier commits).
+	// no-op a new leader appends).
 	EntryNormal EntryType = 0
 	// EntryConfChange carries an encoded Configuration (see
 	// EncodeConfiguration). Unlike a normal entry it takes effect when it is
@@ -109,6 +109,11 @@ const (
 	// already made sure the target's log is up to date, so the target wins
 	// the election it starts.
 	MsgTimeoutNow
+	// MsgRead asks a voter whether the sender still leads, so that the sender may
+	// answer reads. See read.go.
+	MsgRead
+	// MsgReadResp answers a MsgRead.
+	MsgReadResp
 )
 
 func (t MsgType) String() string {
@@ -129,6 +134,10 @@ func (t MsgType) String() string {
 		return "Snap"
 	case MsgTimeoutNow:
 		return "TimeoutNow"
+	case MsgRead:
+		return "Read"
+	case MsgReadResp:
+		return "ReadResp"
 	default:
 		return "Unknown"
 	}
@@ -159,6 +168,8 @@ type Message struct {
 	Match uint64
 
 	Snap *Snapshot // MsgSnap only
+
+	Read uint64 // MsgRead / MsgReadResp only: which round of asking this is
 }
 
 // Snapshot is a state machine's contents as of Index, plus everything a

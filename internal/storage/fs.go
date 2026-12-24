@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
+	"time"
 )
 
 // File is the part of an open file that storage uses.
@@ -92,4 +94,40 @@ func makeDir(dir string, sync func(string) error) error {
 		return err
 	}
 	return sync(parent)
+}
+
+// timedFS remembers how long the slowest sync took. A node does nothing else
+// while it syncs, so this is what separates a slow disk from a slow protocol.
+type timedFS struct {
+	FS
+	slowest *atomic.Int64
+}
+
+func (t timedFS) OpenFile(name string, flag int) (File, error) {
+	f, err := t.FS.OpenFile(name, flag)
+	if err != nil {
+		return nil, err
+	}
+	return timedFile{f, t}, nil
+}
+
+func (t timedFS) SyncDir(dir string) error {
+	defer t.since(time.Now())
+	return t.FS.SyncDir(dir)
+}
+
+func (t timedFS) since(start time.Time) {
+	took := int64(time.Since(start))
+	for old := t.slowest.Load(); took > old && !t.slowest.CompareAndSwap(old, took); old = t.slowest.Load() {
+	}
+}
+
+type timedFile struct {
+	File
+	fs timedFS
+}
+
+func (f timedFile) Sync() error {
+	defer f.fs.since(time.Now())
+	return f.File.Sync()
 }

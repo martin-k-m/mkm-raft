@@ -25,6 +25,8 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"sync/atomic"
+	"time"
 
 	"github.com/martin-k-m/quorum/internal/raft"
 )
@@ -47,9 +49,10 @@ const (
 // concurrent use; callers (the future server package) are expected to
 // serialize access, same as strata's WAL.
 type Storage struct {
-	fs   FS
-	f    File
-	path string // kept so Compact can rewrite the file and SaveSnapshot can sit beside it
+	fs      FS
+	f       File
+	slowest *atomic.Int64
+	path    string // kept so Compact can rewrite the file and SaveSnapshot can sit beside it
 }
 
 // Open opens (creating if absent) the durable log at path. Call Recover
@@ -59,6 +62,8 @@ func Open(path string) (*Storage, error) { return OpenFS(osFS{}, path) }
 
 // OpenFS is Open on a caller's disk.
 func OpenFS(fsys FS, path string) (*Storage, error) {
+	slowest := new(atomic.Int64)
+	fsys = timedFS{fsys, slowest}
 	f, err := fsys.OpenFile(path, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return nil, fmt.Errorf("storage: open %s: %w", path, err)
@@ -70,8 +75,12 @@ func OpenFS(fsys FS, path string) (*Storage, error) {
 		f.Close()
 		return nil, fmt.Errorf("storage: sync directory of %s: %w", path, err)
 	}
-	return &Storage{fs: fsys, f: f, path: path}, nil
+	return &Storage{fs: fsys, f: f, path: path, slowest: slowest}, nil
 }
+
+// SlowestSync returns how long the slowest sync took since it was last asked.
+// Unlike the rest of Storage it is safe to call from any goroutine.
+func (s *Storage) SlowestSync() time.Duration { return time.Duration(s.slowest.Swap(0)) }
 
 // Recover replays every whole, checksum-valid record in file order, drops a
 // torn or corrupt trailing record left by a crash mid-write, and positions

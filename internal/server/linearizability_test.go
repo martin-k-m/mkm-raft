@@ -165,7 +165,7 @@ func runSchedule(t *testing.T, seed int64, basePort int, snapshotThreshold ...ui
 						})
 						ret := time.Now()
 						// err != nil covers both "not currently leader" and
-						// "the read barrier was proposed but never committed"
+						// "no majority confirmed that this node still leads"
 						// (see Server.Get's doc) — in both cases found/v carry
 						// no information about actual state and recording them
 						// as a real observation is exactly the bug that first
@@ -200,7 +200,7 @@ func runSchedule(t *testing.T, seed int64, basePort int, snapshotThreshold ...ui
 	// hold, node 1 spends real time genuinely isolated and still believing
 	// it's the leader while the majority elects a replacement and keeps
 	// committing writes node 1 never sees — exactly the condition
-	// server.Server's read barrier (see the getCh case in Server.loop) has
+	// server.Server.read has
 	// to survive for Get to be linearizable rather than merely
 	// eventually-consistent.
 	go func() {

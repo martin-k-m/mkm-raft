@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 )
 
 // A node acks on the strength of this returning nil, so a failure has to show.
@@ -49,5 +50,31 @@ func TestMakeDirSyncsTheParentOfEveryDirectoryItMakes(t *testing.T) {
 	failed := errors.New("no fsync")
 	if err := makeDir(b, func(string) error { return failed }); !errors.Is(err, failed) {
 		t.Fatalf("a failed sync was reported as %v", err)
+	}
+}
+
+type slowSyncFS struct{ osFS }
+type slowSyncFile struct{ File }
+
+func (f slowSyncFile) Sync() error { time.Sleep(20 * time.Millisecond); return f.File.Sync() }
+func (fs slowSyncFS) OpenFile(name string, flag int) (File, error) {
+	f, err := fs.osFS.OpenFile(name, flag)
+	return slowSyncFile{f}, err
+}
+
+func TestSlowestSyncReportsASlowDiskOnce(t *testing.T) {
+	s, err := OpenFS(slowSyncFS{}, filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SaveState(1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.SlowestSync(); got < 20*time.Millisecond {
+		t.Fatalf("a 20 ms sync was reported as %v", got)
+	}
+	if got := s.SlowestSync(); got != 0 {
+		t.Fatalf("nothing was synced since the last call, but it says %v", got)
 	}
 }

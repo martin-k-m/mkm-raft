@@ -71,6 +71,14 @@ type Node struct {
 	// sent no more entries or snapshots.
 	snapSent map[uint64]uint64
 
+	// Leader read state; see read.go. Rounds are numbered for the life of the
+	// process, so an answer from an earlier term never fits a later round.
+	termStart     uint64            // the no-op this leader opened its term with
+	readSent      uint64            // the newest round sent
+	readConfirmed uint64            // the newest round a majority has answered
+	readWanted    bool              // reads are waiting for the round after readSent
+	readAck       map[uint64]uint64 // the newest round each voter has answered
+
 	// transferee is the node a leader is handing leadership to, or None. While
 	// it is set the leader refuses proposals, so the target can catch up to a
 	// log that has stopped moving; see TransferLeadership. transferElapsed
@@ -132,6 +140,7 @@ func New(c Config) *Node {
 		next:             map[uint64]uint64{},
 		match:            map[uint64]uint64{},
 		snapSent:         map[uint64]uint64{},
+		readAck:          map[uint64]uint64{},
 		baseElection:     c.ElectionTick,
 		heartbeatTimeout: c.HeartbeatTick,
 		rng:              rng,
@@ -287,6 +296,7 @@ func (n *Node) Tick() {
 			n.elapsed = 0
 			clear(n.snapSent) // a snapshot may have been lost: send it again
 			n.broadcastAppend()
+			n.resendReadRound()
 		}
 		n.tickTransfer()
 	default:
@@ -348,6 +358,10 @@ func (n *Node) Step(m Message) {
 		n.stepSnap(m)
 	case MsgTimeoutNow:
 		n.stepTimeoutNow(m)
+	case MsgRead:
+		n.stepRead(m)
+	case MsgReadResp:
+		n.stepReadResp(m)
 	}
 }
 
@@ -382,6 +396,9 @@ func (n *Node) becomeLeader() {
 	n.next = map[uint64]uint64{}
 	n.match = map[uint64]uint64{}
 	n.snapSent = map[uint64]uint64{}
+	n.termStart = n.log.lastIndex() + 1
+	n.readConfirmed, n.readWanted = n.readSent, false
+	n.readAck = map[uint64]uint64{}
 	for _, id := range n.config.Replicas() {
 		n.next[id] = n.log.lastIndex() + 1
 		n.match[id] = 0
