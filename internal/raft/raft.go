@@ -616,12 +616,6 @@ func (n *Node) tellRemoved(committedBefore uint64) {
 	}
 	for _, id := range n.configAt(i - 1).All() {
 		if id != n.id && !slices.Contains(n.config.Replicas(), id) {
-			// A leader elected after the node was removed has never tracked
-			// it. Without a starting point the previous index underflows and
-			// the two resend the same rejected message for the whole term.
-			if n.next[id] == 0 {
-				n.next[id] = n.log.lastIndex() + 1
-			}
 			n.sendAppend(id)
 		}
 	}
@@ -702,6 +696,13 @@ func (n *Node) broadcastAppend() {
 }
 
 func (n *Node) sendAppend(to uint64) {
+	// A node that left before this leader was elected is not tracked, but may
+	// still be told of its removal, or send a late rejection. Without a starting
+	// point the previous index underflows, and the two would resend the same
+	// rejected message for the whole term.
+	if n.next[to] == 0 {
+		n.next[to] = n.log.lastIndex() + 1
+	}
 	prev := n.next[to] - 1
 	// The entries this follower needs start below the compaction point, so they
 	// no longer exist to send. A snapshot is the only way it can catch up.
