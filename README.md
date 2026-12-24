@@ -175,11 +175,11 @@ The design and the choices with a real alternative are in [docs/DESIGN.md](docs/
 
 | Test | Result | When it runs |
 |---|---|---|
-| `go test ./... -race` | 128 top-level tests pass, 0 fail. 6 more need a flag and were skipped | Every pull request and push to main |
+| `go test ./... -race` | 141 top-level tests pass, 0 fail. 6 more need a flag and were skipped | Every pull request and push to main |
 | 3 nodes, one cut off mid-run | 25 schedules, 3,003 operations, 0 violations | Every pull request and push to main |
 | Membership changes during a partition | 15 schedules, 2,410 operations, 0 violations | Every pull request and push to main |
 | Log compaction on | 10 schedules, 1,201 operations, 0 violations | Every pull request and push to main |
-| Soak: 3 and 5 nodes, random partitions, lossy network, nodes stopped and restarted (no power cuts) | 200 schedules, 48,129 operations, 0 violations | Nightly. Figures from a run started by hand on 24 December 2026 |
+| Soak: 3 and 5 nodes, random partitions, lossy network, nodes stopped and restarted (no power cuts) | 200 schedules, 48,155 operations, 0 violations | Nightly. Figures from a run started by hand on 24 December 2026 |
 | A node stopped and restarted while a membership change is in flight | 40 schedules, 6,400 operations, 0 violations | Nightly. Figures from a run started by hand on 24 December 2026 |
 | [Crash simulator](#snapshots-and-power-cuts): power cuts and process crashes between disk operations | 20,000 schedules, 368,538 power cuts, 158,550 process crashes, 0 violations. A run of 200,000 also had 0 | Every pull request and push to main; 200,000 nightly |
 | Torn log | The log is cut at every byte offset. Recovery always gives a clean prefix | Every pull request and push to main |
@@ -201,7 +201,7 @@ The hard part was making "linearizable" something a test can fail. Building the 
 2. **Stale reads.** A leader cut off from the majority kept answering reads from old data. A read now waits until a majority confirms, after the read arrived, that the leader still leads.
 3. **A lost write reported as success.** Waiting callers were keyed only by log index, and Raft reuses indices. Each waiting call now remembers its term too.
 
-[docs/BUGS.md](docs/BUGS.md) has twenty write-ups with the cause and how each was caught. Bugs 2, 3, 9 to 15, 18 and 19 are the serious store bugs. Most of the others are mistakes in the checker, the test harnesses and the tests, which matter because they decide what a green run means.
+[docs/BUGS.md](docs/BUGS.md) has twenty-one write-ups with the cause and how each was caught. Bugs 2, 3, 9 to 15, 18 and 19 are the serious store bugs. Most of the others are mistakes in the checker, the test harnesses and the tests, which matter because they decide what a green run means.
 
 <details>
 <summary>The seven milestones, all done</summary>
@@ -272,7 +272,7 @@ The write numbers were measured with all nodes in one process on one Windows mac
 - A node removed from the cluster that misses the news keeps starting elections. The others ignore it, but during the change itself it can depose the leader and stall requests for a while. A request already waiting on such a node waits until it hears or stops.
 - The crash simulator's disk is a model of what POSIX promises. It does not model a failing `fsync`, a full disk or bit rot, and it replaces the network layer. On Windows, directories cannot be fsynced.
 - The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
-- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §20, which v0.1.0 does not have.
+- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §21, which v0.1.0 does not have.
 
 ## Related
 

@@ -121,6 +121,23 @@ func (l *raftLog) maybeAppend(prevIndex, prevTerm uint64, ents []Entry) (lastNew
 	return lastNew, true
 }
 
+// rejectHint is where the leader should try next after its entry before index
+// prev did not match ours: our last index if we do not reach prev, and otherwise
+// the end of the term before the one we hold there. Going back a term at a time
+// rather than an entry at a time matters when a long tail has to go: a leader
+// that needs a round trip per entry can be deposed before it is done.
+func (l *raftLog) rejectHint(prev uint64) uint64 {
+	if prev > l.lastIndex() {
+		return l.lastIndex()
+	}
+	// Committed entries always match, so there is no reason to go below them.
+	t := l.term(prev)
+	for prev > l.committed && l.term(prev) == t {
+		prev--
+	}
+	return prev
+}
+
 // splice writes ents into the log at their own indices, keeping any entry that
 // already agrees and dropping the tail from the first that does not. Every
 // entry must have Index > offset.

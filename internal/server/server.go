@@ -107,9 +107,9 @@ type getResult struct {
 	value  []byte
 	found  bool
 	leader uint64
-	// err is set when the read did not actually complete (no majority
-	// confirmed that this node still leads (it lost leadership, or the server
-	// stopped, first), as opposed to a completed read that
+	// err is set when the read did not actually complete, because this node
+	// lost leadership or stopped before a majority confirmed that it still
+	// leads, as opposed to a completed read that
 	// genuinely found nothing. found=false with err=nil is a real answer;
 	// found=false with err!=nil is not an answer at all and must not be
 	// treated as one. See pendingEntry's doc for why this distinction is

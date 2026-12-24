@@ -28,6 +28,8 @@ milestones are done, and they ship together as 0.1.0.
 
 - With snapshots on, a write could wait for the next heartbeat while every node
   was idle. See [docs/BUGS.md](docs/BUGS.md) §20.
+- A leader repairs a long conflicting log a term at a time, not an entry at a time.
+  See [docs/BUGS.md](docs/BUGS.md) §21.
 - One malformed command sent to the RPC port was committed and then stopped every
   node, again on each restart. It is now refused before it enters the log, and
   one already in a log is skipped. See [docs/BUGS.md](docs/BUGS.md) §19.

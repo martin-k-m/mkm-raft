@@ -124,3 +124,33 @@ func TestARejectionFromAStrangerIsNotAnsweredFromAnImpossibleIndex(t *testing.T)
 		}
 	}
 }
+
+// Node 2 holds 100 entries from a leader that died before committing them. The
+// new leader has to get past them in a few round trips and not in a hundred.
+func TestALongConflictingTailIsRepairedQuickly(t *testing.T) {
+	net := newNetwork(t, 1, 2, 3)
+	tail := []Entry{{Term: 1, Index: 1}}
+	for i := uint64(2); i <= 101; i++ {
+		tail = append(tail, Entry{Term: 1, Index: i})
+	}
+	net.nodes[2].Restore(1, None, tail)
+	var own []Entry
+	for i := uint64(1); i <= 90; i++ {
+		own = append(own, Entry{Term: 2, Index: i})
+	}
+	own[0].Term = 1
+	net.nodes[1].Restore(2, None, own)
+	net.nodes[1].Step(Message{Type: MsgHup})
+
+	for round := 0; round < 12; round++ { // the election takes two of these
+		var batch []Message
+		for id := uint64(1); id <= 3; id++ {
+			batch = append(batch, net.nodes[id].ReadMessages()...)
+		}
+		net.deliver(batch...)
+	}
+	leader := net.nodes[1]
+	if got := net.nodes[2]; got.LastIndex() != leader.LastIndex() || got.log.lastTerm() != leader.log.lastTerm() {
+		t.Fatalf("node 2 still ends at %d (term %d), the leader at %d (term %d)", got.LastIndex(), got.log.lastTerm(), leader.LastIndex(), leader.log.lastTerm())
+	}
+}

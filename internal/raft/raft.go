@@ -511,9 +511,9 @@ func (n *Node) stepAppend(m Message) {
 		n.log.commitTo(commit)
 		n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Match: lastNew})
 	} else {
-		// Consistency check failed. Reject with a hint (our last index) so the
-		// leader can back nextIndex up toward a common point quickly.
-		n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Reject: true, Match: n.log.lastIndex()})
+		// Consistency check failed. Reject with a hint so the leader can back
+		// nextIndex up toward a common point quickly.
+		n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Reject: true, Match: n.log.rejectHint(m.LogIndex)})
 	}
 }
 

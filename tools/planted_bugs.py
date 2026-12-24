@@ -95,6 +95,8 @@ BUGS = [
      "n.match[m.From] = max(n.match[m.From], m.Match)", "n.match[m.From] = m.Match"),
     ("writes during a snapshot wait for a heartbeat", "found", RAFT,
      "delete(n.snapSent, m.From)\n\t\tn.sendAppend(m.From)", "delete(n.snapSent, m.From)"),
+    ("long conflicting tail backed up one entry at a time", "found", LOG,
+     "for prev > l.committed && l.term(prev) == t {\n\t\tprev--\n\t}\n\treturn prev", "return max(l.lastIndex(), t)"),
     ("read answered without asking a majority", "planted", READ,
      "!n.config.HasQuorum(func(id uint64) bool { return id == n.id || n.readAck[id] == n.readSent })", "false"),
     ("read counts answers given before it arrived", "planted", READ,
@@ -113,6 +115,8 @@ UNIT_TEST_ONLY = {
     # These two only cost time, and the simulator checks answers, not speed.
     "overtaken acknowledgement takes back a newer one",
     "writes during a snapshot wait for a heartbeat",
+    # The simulator saw it once in 200,000 schedules.
+    "long conflicting tail backed up one entry at a time",
     # Rare: one seed in 5,000 sees it.
     "read joins the round that is already out",
 }

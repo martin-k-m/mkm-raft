@@ -772,6 +772,24 @@ rejoins the cluster starts from zero, since it may have an empty disk. Pinned by
 `internal/raft/stall_test.go`, which never ticks the clock, so no heartbeat can hide
 the bug. All four tests in it fail on the old code.
 
+## 21. Repairing a long conflicting log could outlast the leader
+
+When a follower's log disagreed with the leader's, the leader stepped back one
+entry per round trip if the follower's log was the longer one. In one simulated
+schedule (seed 49400 of a 200,000 run) a healed cluster of five elected nobody for
+long enough to repair about 60 such entries. Two nodes with an old configuration
+kept starting elections, and each new leader was replaced before it was done.
+Nothing was lost, but the cluster served no requests for the 1,500 ticks the
+simulator waits.
+
+The weakness is older than this run. New read traffic in the simulator changed
+every schedule, and one of the new ones reached it.
+
+**Fix:** the follower's rejection now names the end of the previous term in its log,
+so the leader steps back a term at a time. Pinned by
+`TestALongConflictingTailIsRepairedQuickly` in `internal/raft/repair_test.go`.
+There is still no pre-vote, so elections can still be started for nothing.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability
