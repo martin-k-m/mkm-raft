@@ -105,34 +105,43 @@ Still not done: a follower installing a large snapshot receives it in one
 message and one `Restore`, which blocks that node's event loop for as long as
 that takes. Chunking it is the standard answer and is not built.
 
-## 3. Linearizable reads via a log barrier, not a leader lease
+## 3. Linearizable reads by asking a majority, not a leader lease
 
-`Server.Get` does not read the state machine directly. It proposes an empty
-entry through the normal replication path and only answers once that entry has
-committed and applied. A read therefore costs a full replication round trip and
-a durable log entry, and the measured read latency in
-[BENCHMARKS.md](BENCHMARKS.md) is indistinguishable from write latency.
+`Server.Get` does not simply read the state machine. A leader that has been cut
+off still believes it leads, and would answer with old data. The checker caught
+exactly that (see [BUGS.md](BUGS.md) §2).
 
-The alternative was a leader lease (or Raft's `ReadIndex` with a heartbeat
-round): the leader confirms it still holds a majority, then serves the read
-from local memory without writing anything. That is dramatically cheaper — no
-fsync, no log growth, and reads that scale independently of disk.
+The leader notes its commit index and asks every voter "am I still your leader?".
+When a majority has said yes, and the leader has applied up to that index, it
+answers from its map. This is `ReadIndex` from the Raft dissertation, §6.4.
 
-It lost because a lease is a *timing* argument, and this project's whole claim
-is that its correctness is checked rather than argued. A lease is safe only if
-the old leader's lease has genuinely expired before the new leader's begins,
-which depends on bounded clock drift between machines. The barrier's safety
-argument needs no clock at all: a no-op can only commit with a real majority
-behind it, so a partitioned leader's read simply never returns instead of
-returning a stale value. That is a property the checker can actually test, and
-it did — the read barrier exists because the checker caught the plain local
-read going stale under partition (see [BUGS.md](BUGS.md) §2). Paying a round
-trip per read to keep the guarantee falsifiable was the right trade for this
-project. It would be the wrong trade for a read-heavy production store.
+**Why that is safe.** A node that answers has not moved to a newer term, so when
+it answers it has not voted for a newer leader. Any newer leader needs votes from
+a majority, and two majorities share a node. So no newer leader existed when the
+question was sent, and nothing newer than the noted index had been committed.
+There is no clock in this argument.
 
-**There is consequently no fast read path at all.** No lease read, no follower
-read, no stale read option. `BENCHMARKS.md` reports one read path because one
-is all there is.
+**What has to be right**, each with a planted bug in `tools/planted_bugs.py`:
+
+- The question must be sent after the read arrives. A read that arrives while a
+  question is out waits for the next one. This is also what batches reads.
+- An answer counts only for the round it answers.
+- A new leader may not know yet that older entries are committed. Its reads wait
+  for the first entry of its own term.
+
+**This replaced a log barrier.** Until 24 December 2026 every read committed an empty
+log entry. That was simple and safe, and this page used to argue that `ReadIndex`
+is a timing argument like a lease. That was wrong: only the lease needs a clock.
+The barrier cost each read its own disk sync, so with writes batched, reads became
+the slow path: 525 reads/s against 8,341 writes/s at 64 clients.
+
+A **leader lease** would save the round trip too. It lost because it is safe only
+if clocks drift within a known bound, and that is not something the checker can test.
+
+The cost of the change: a node running the old version does not answer the question.
+In a mixed cluster reads can wait until a majority runs the new version.
+
+There is still no follower read and no stale read option.
 
 ## 4. Batching of proposals, but still no pipelining
 

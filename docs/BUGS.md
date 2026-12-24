@@ -9,7 +9,8 @@ rather than in the store. None of those eight were caught by reading the code,
 and I had read all of it. §9 to §14 came later, with the crash simulator
 described in [EXPLAIN.md](../EXPLAIN.md). §9 was first spotted by reading the
 snapshot code. §15 to §19 came from a review that read the code against the
-simulator and looked for what the simulator could not see.
+simulator and looked for what the simulator could not see. §20 came from one
+slow run of the demo in CI.
 
 **A note on commit hashes.** `quorum` is committed one milestone at a time,
 so a bug found while building a milestone and fixed before that milestone
@@ -747,6 +748,29 @@ peer port no longer accepts proposals, which would go around that check. A bad
 entry already in a log is skipped. Only its bytes decide that, so every node
 skips the same ones. All nodes need this version: an older one still stops.
 Pinned by `internal/server/malformed_test.go`.
+
+## 20. Writes waited for the next heartbeat
+
+With snapshots on, a write could wait up to a heartbeat (200 ms by default) while
+every node sat idle. Two mistakes in the leader together:
+
+- **An old acknowledgement took back a newer one.** The transport sends each
+  message on its own goroutine, so they overtake each other. The leader stored
+  whatever arrived last. If it had compacted its log in the meantime, the follower
+  suddenly looked too far behind, and got a snapshot where it needed new entries.
+- **Nothing sent those entries afterwards.** The follower acknowledged the
+  snapshot, and the leader recorded that and did nothing until the heartbeat. It
+  also sent a new copy of the snapshot for every write in between.
+
+No wrong answer was possible, only a slow one, which is why the checkers were
+silent. Found by tracing every message on CI runners. In the same traces most
+stalls were a slow disk, not this: see [BENCHMARKS.md](BENCHMARKS.md#writes-that-stopped-for-200-ms).
+
+**Fix:** an acknowledgement never moves a follower back within a term. One snapshot
+is sent at a time, and its acknowledgement releases what was held back. A node that
+rejoins the cluster starts from zero, since it may have an empty disk. Pinned by
+`internal/raft/stall_test.go`, which never ticks the clock, so no heartbeat can hide
+the bug. All four tests in it fail on the old code.
 
 ## What has not been found
 

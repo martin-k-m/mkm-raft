@@ -15,6 +15,9 @@ Proposals are now batched into one log write and one `fsync`, and throughput
 scales with concurrency instead: **728 writes/s at 1 client, 7,623 at 64**, with
 p50 latency falling rather than rising. See [Batching](#batching).
 
+Reads no longer touch the disk: **302 reads/s at 1 client, 594 at 16 and 525 at
+64 became 1,532, 15,801 and 36,703**. See [Batched reads](#batched-reads).
+
 The per-configuration tables in the next two sections predate batching and are
 the un-batched baseline. They are kept because the batching comparison is read
 against them, and because the profile that explains the whole page was taken on
@@ -152,11 +155,14 @@ five-way contention for one physical NVMe device noted above.
 
 ## Read throughput and latency
 
-**`quorum` has exactly one read path, and it is the linearizable one.**
-`Server.Get` proposes an empty entry as a read barrier and answers only once
-that entry commits and applies. There is no lease read, no `ReadIndex` path, no
-follower read, and no stale-read option, so there is no second row to compare
-against. That is a deliberate choice with a stated cost — see
+**This section is history.** Reads worked this way until 24 December 2026. How
+they work now, with numbers, is in [Batched reads](#batched-reads).
+
+**`quorum` had exactly one read path, and it was the linearizable one.**
+`Server.Get` proposed an empty entry as a read barrier and answered only once
+that entry committed and applied. There was no lease read, no `ReadIndex` path, no
+follower read, and no stale-read option, so there was no second row to compare
+against. That was a deliberate choice with a stated cost, see
 [DECISIONS.md](DECISIONS.md) §3.
 
 ### 3-node cluster
@@ -177,17 +183,16 @@ against. That is a deliberate choice with a stated cost — see
 | 16 | 507 reads/s | 28.26 ms | 74.17 ms | 91.1 ms |
 | 64 | 504 reads/s | 119.70 ms | 232.50 ms | 248.2 ms |
 
-**A read costs the same as a write**, within noise, at every concurrency level
+**A read cost the same as a write**, before either was batched, at every concurrency level
 and both cluster sizes. This is the read barrier's price stated as a
-measurement rather than as a caveat: because a `Get` commits a log entry, it
-pays the same replication round trip and the same fsync a `Put` does. Reads are
+measurement rather than as a caveat: because a `Get` committed a log entry, it
+paid the same replication round trip and the same fsync a `Put` did. Reads were
 marginally *faster* at low concurrency (1.51 ms vs 1.58 ms at 3 nodes) because
 the barrier entry carries no payload, so its log record is smaller — but the
 fsync dominates either way, which is why the difference is so small.
 
-A read-heavy workload therefore gets no relief at all from being read-heavy.
-For this project that is an acceptable trade; for a production store it would
-be the first thing to fix.
+A read-heavy workload therefore got no relief at all from being read-heavy.
+Once writes were batched it was worse than that: reads were the slow path.
 
 ## Leader election time
 
@@ -307,6 +312,61 @@ compaction also on, and 2,400 across membership changes, 0 violations in any.
 
 Reasoning in [DECISIONS.md](DECISIONS.md) §4.
 
+## Batched reads
+
+A read no longer writes a log entry. The leader asks the other nodes whether it
+still leads, and one question answers every read that was waiting when it was
+sent. [DECISIONS.md](DECISIONS.md) §3 says why that is safe.
+
+`go run ./cmd/demo` before and after the change: 3 nodes as 3 processes, 128 byte
+values, 3 s per row, snapshot every 1,000 entries. Three runs of each, taking
+turns, on 23 December 2026. Each figure is the median of its three. Intel Core
+Ultra 9 285H laptop, WSL2, Go 1.26.8, loopback, one NVMe disk. The laptop was
+**not idle**: the load average was 5 to 6 on 14 logical CPUs, the same for both.
+
+| Op | Clients | Per second before | After | p50 before | After | p99 before | After |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| read | 1 | 302 | 1,532 | 2.9 ms | 0.5 ms | 6.3 ms | 1.5 ms |
+| read | 16 | 594 | 15,801 | 26.0 ms | 0.9 ms | 49.2 ms | 2.4 ms |
+| read | 64 | 525 | 36,703 | 115.0 ms | 1.6 ms | 191.8 ms | 4.4 ms |
+| write | 1 | 362 | 351 | 2.7 ms | 2.7 ms | 3.9 ms | 7.2 ms |
+| write | 16 | 2,354 | 2,293 | 6.7 ms | 6.8 ms | 13.6 ms | 13.5 ms |
+| write | 64 | 8,341 | 7,816 | 7.1 ms | 7.5 ms | 16.0 ms | 16.1 ms |
+
+Writes were not meant to change. The last row looks 6% slower, so I ran the
+64-client write benchmark 12 more times each way, 20,000 writes a run, taking
+turns: the median was 5,499 writes/s before and 6,233 after. That is noise, or a
+small gain, and not a loss.
+
+## Writes that stopped for 200 ms
+
+One CI run of the demo did 52 writes/s with 16 clients. A rerun did 2,524. That
+runner kept no trace, so the exact cause of that one run cannot be proven. I traced
+every message and disk sync on GitHub runners until it happened again. There were
+two different causes.
+
+**The runner's disk.** One traced run did 84 writes/s with 16 clients. All three
+nodes were stuck in the step that writes to disk, for up to 250 ms, and came back at
+the same moment.
+In the next 48 traced runs with data on disk, writes stalled for more than 30 ms 349
+times. In 345 of those some node was busy with the disk for all but at most 20 ms. A
+separate program that only writes and syncs a file, run beside the demo, had syncs of
+up to 857 ms on the same runners. Nothing in this repository can fix that. The demo now
+prints the slowest sync next to each row, so the next slow run explains itself.
+
+**A lost wake-up in the leader.** The other 4 stalls had every node idle, with
+writes waiting for the next heartbeat. With the data in memory, so that no disk
+is involved, all 67 stalls were this one, in 34 of 48 runs. It is a bug, now
+fixed: [BUGS.md](BUGS.md) §20. Old and new code on the same six runners, `-short`,
+48 runs of each, taking turns:
+
+| | Before | After |
+|---|---:|---:|
+| Runs with a write stalled over 30 ms while all nodes were idle, data in memory | 35 of 48 | 0 of 48 |
+| 64 clients, data in memory: median writes/s | 7,776 | 9,826 |
+| 64 clients, data in memory: worst p99 | 202.5 ms | 22.1 ms |
+| 64 clients, data on disk: median writes/s | 11,571 | 11,660 |
+
 ## Log compaction
 
 One node, 20,000 writes of a 256-byte value spread over 200 distinct keys, so
@@ -378,8 +438,8 @@ So the bottleneck is durability, and specifically the *granularity* of
 durability: one fsync per log entry. That single fact explains every shape in
 this document. It explains why throughput is flat under concurrency, because
 the syncs serialize behind one event loop and one file. It explains why a
-linearizable read costs the same as a write, because the read barrier is a log
-entry and therefore a sync. And it explains why the write path is not
+linearizable read cost the same as a write at the time, because the read barrier
+was a log entry and therefore a sync. And it explains why the write path is not
 meaningfully faster on a fast NVMe device than one might naively expect: an
 fsync is a durability barrier, not a bandwidth operation, and issuing 500 of
 them per second serially is close to what the device will give you.

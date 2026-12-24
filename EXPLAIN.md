@@ -62,6 +62,8 @@ After every event:
 - A node never restarts at a lower term than it has told others.
 - Its log has no gaps, and terms never go down along it.
 - No request is left waiting on an index that was already applied.
+- When a node answers a read, it has applied everything that any node had applied
+  when the read was asked.
 
 At the end of a run all faults heal, and then:
 
@@ -82,10 +84,11 @@ checker accepts either.
 
 `tools/planted_bugs.py` puts bugs back one at a time, in a copy of the
 repository, and runs the simulator on each. A bug the simulator does not report
-would mean a clean run says nothing about that kind of mistake. Four of them are
+would mean a clean run says nothing about that kind of mistake. Six of them are
 out of its reach and only a unit test catches them: two need rare messages
-(`internal/raft/repair_test.go`), and two sit in the real disk code that the
-simulator replaces (`internal/storage/fs_test.go`).
+(`internal/raft/repair_test.go`), two sit in the real disk code that the
+simulator replaces (`internal/storage/fs_test.go`), and two only make writes slow
+(`internal/raft/stall_test.go`).
 
 A clean result can also be the simulator's own fault. It once wrote extra entries
 at the end of each run, which hid requests that were never answered

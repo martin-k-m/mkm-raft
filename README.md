@@ -30,28 +30,28 @@ machine: Intel(R) Core(TM) Ultra 9 285H, 14 logical CPUs, linux/amd64 under WSL2
 put hello=world, get hello -> "world"
 
 kill -9 node 3 (the leader) while 8 clients write
-failover: 1816.4 ms until a write was acknowledged again (node 1 leads)
-restart node 3: it missed at least 1503 writes, so it needs a snapshot from the leader
-node 3 caught up and took the lead back in 293.7 ms
-read 1820 acknowledged writes back from node 3: 0 lost, 0 wrong
+failover: 1050.2 ms until a write was acknowledged again (node 1 leads)
+restart node 3: it missed at least 1504 writes, so it needs a snapshot from the leader
+node 3 caught up and took the lead back in 152.0 ms
+read 1811 acknowledged writes back from node 3: 0 lost, 0 wrong
 
 128 byte values, 3s per row, all reads and writes at the leader
-| op    | clients | per second |      p50 |      p99 |
-|-------|--------:|-----------:|---------:|---------:|
-| write |       1 |        308 |   3.0 ms |   8.3 ms |
-| write |      16 |       1756 |   8.3 ms |  22.1 ms |
-| write |      64 |       6104 |   9.4 ms |  21.9 ms |
-| read  |       1 |        291 |   3.1 ms |   8.6 ms |
-| read  |      16 |        465 |  32.2 ms |  82.8 ms |
-| read  |      64 |        466 | 134.1 ms | 198.3 ms |
+| op    | clients | per second |      p50 |      p99 | slowest fsync |
+|-------|--------:|-----------:|---------:|---------:|--------------:|
+| write |       1 |        364 |   2.7 ms |   4.3 ms |       10.8 ms |
+| write |      16 |       2293 |   6.8 ms |  13.5 ms |       11.0 ms |
+| write |      64 |       8369 |   7.1 ms |  16.1 ms |       10.8 ms |
+| read  |       1 |       1975 |   0.5 ms |   0.9 ms |        0.0 ms |
+| read  |      16 |      15801 |   0.9 ms |   2.4 ms |        0.0 ms |
+| read  |      64 |      36703 |   1.6 ms |   4.4 ms |        0.0 ms |
 
-resident memory: node 1 20 MiB, node 2 20 MiB, node 3 24 MiB
+resident memory: node 1 20 MiB, node 2 21 MiB, node 3 22 MiB
 
 One machine, loopback: no real network. All nodes share one disk.
-Done in 39s. Processes and data are removed.
+Done in 32s. Processes and data are removed.
 ```
 
-These numbers are from one laptop over loopback, not a real network. Reads are much slower than writes under load because waiting writes share one disk sync and each read pays its own. `-nodes 5` runs five nodes. It is not a power cut test: the kill stops a process, not the disk. That is what the [crash simulator](#snapshots-and-power-cuts) is for.
+These numbers are from one laptop over loopback, not a real network. Reads are faster than writes because they do not touch the disk: the leader asks the other nodes whether it still leads, once for all the reads that are waiting. The last column is the slowest disk sync on any node during the row. If a write p99 is close to it, the disk was slow, not the protocol. `-nodes 5` runs five nodes. It is not a power cut test: the kill stops a process, not the disk. That is what the [crash simulator](#snapshots-and-power-cuts) is for.
 
 ## Run it
 
@@ -151,12 +151,12 @@ sequenceDiagram
     L-->>C: ok
 ```
 
-A `get` takes the same path. The leader commits an empty entry first and only then reads its map. A leader that has been cut off from the majority can never commit that entry, so it gives no answer rather than a stale one. The price is one replication round trip per read.
+A `get` writes nothing. The leader notes how far it has committed and asks the other nodes whether it still leads. Once a majority says yes, it reads its map. A leader that has been cut off from the majority never gets that answer, so it gives none rather than a stale one. All reads that are waiting share one question. A read that arrives while a question is out waits for the next one, because an older answer proves nothing about it.
 
 | Package | What it does |
 |---|---|
 | [`internal/raft`](internal/raft) | Leader election, log replication, membership changes, leadership transfer |
-| [`internal/server`](internal/server) | One event loop per node. Batches waiting writes into one `fsync`. Read barrier |
+| [`internal/server`](internal/server) | One event loop per node. Batches waiting writes into one `fsync`, and waiting reads into one question to the followers |
 | [`internal/storage`](internal/storage) | Length-prefixed, CRC32-checked, fsynced log and snapshots |
 | [`internal/transport`](internal/transport) | `net/rpc` between nodes, with switches to block peers and drop messages |
 | [`internal/fsm`](internal/fsm) | The map that committed entries are applied to |
@@ -198,10 +198,10 @@ The checker was later extracted into [lincheck](lincheck/), which runs the same 
 The hard part was making "linearizable" something a test can fail. Building the checker turned up three bugs, one in the checker and two in the store. Building a crash simulator later turned up six more, and a review of that work found five.
 
 1. **The checker.** Two operations with the same timestamp each looked like they had to go first. The search then found no valid order where one existed.
-2. **Stale reads.** A leader cut off from the majority kept answering reads from old data. Reads now commit a barrier entry first.
+2. **Stale reads.** A leader cut off from the majority kept answering reads from old data. A read now waits until a majority confirms, after the read arrived, that the leader still leads.
 3. **A lost write reported as success.** Waiting callers were keyed only by log index, and Raft reuses indices. Each waiting call now remembers its term too.
 
-[docs/BUGS.md](docs/BUGS.md) has nineteen write-ups with the cause and how each was caught. Bugs 2, 3, 9 to 15, 18 and 19 are the serious store bugs. Most of the others are mistakes in the checker, the test harnesses and the tests, which matter because they decide what a green run means.
+[docs/BUGS.md](docs/BUGS.md) has twenty write-ups with the cause and how each was caught. Bugs 2, 3, 9 to 15, 18 and 19 are the serious store bugs. Most of the others are mistakes in the checker, the test harnesses and the tests, which matter because they decide what a green run means.
 
 <details>
 <summary>The seven milestones, all done</summary>
@@ -248,12 +248,20 @@ The write path is limited by `fsync`: a CPU profile of the write path without ba
 
 At 64 clients, the same harness without batching did 849 writes per second at a median of 73 ms.
 
-These were measured with all nodes in one process on one Windows machine, over loopback, so there is no real network delay. They use a 10 ms tick; `quorum serve` defaults to 100 ms, so elections take about 1 to 2 seconds there. Method and full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Run them with [`bench/run.sh`](bench) or `bench\run.ps1`.
+Reads used to commit an empty log entry each. Now one round of messages answers every read that is waiting. `go run ./cmd/demo` before and after, on one laptop, median of three alternating runs:
+
+| Clients reading | Before | After | Median latency before | After |
+|---:|---:|---:|---:|---:|
+| 1 | 302 reads/s | 1,532 reads/s | 2.9 ms | 0.5 ms |
+| 16 | 594 reads/s | 15,801 reads/s | 26.0 ms | 0.9 ms |
+| 64 | 525 reads/s | 36,703 reads/s | 115.0 ms | 1.6 ms |
+
+The write numbers were measured with all nodes in one process on one Windows machine, over loopback, so there is no real network delay. They use a 10 ms tick; `quorum serve` defaults to 100 ms, so elections take about 1 to 2 seconds there. Method and full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Run them with [`bench/run.sh`](bench) or `bench\run.ps1`.
 
 ## Limits
 
 - Single-key operations only. No transactions and no sharding: one Raft group, one keyspace.
-- Every `get` costs a replication round trip and a log entry. There is no lease read and no follower read.
+- Every `get` waits for one round trip to a majority. There is no lease read and no follower read.
 - Replication is not pipelined.
 - The peer protocol is `net/rpc` over plain TCP with no TLS and no authentication. Run it only on a network you control. See [SECURITY.md](SECURITY.md).
 - A request sent to a leader that has lost its majority waits until the majority returns or the node stops. The command line does not set a timeout.
@@ -264,7 +272,7 @@ These were measured with all nodes in one process on one Windows machine, over l
 - A node removed from the cluster that misses the news keeps starting elections. The others ignore it, but during the change itself it can depose the leader and stall requests for a while. A request already waiting on such a node waits until it hears or stops.
 - The crash simulator's disk is a model of what POSIX promises. It does not model a failing `fsync`, a full disk or bit rot, and it replaces the network layer. On Windows, directories cannot be fsynced.
 - The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
-- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §19, which v0.1.0 does not have.
+- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §20, which v0.1.0 does not have.
 
 ## Related
 
