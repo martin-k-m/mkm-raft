@@ -107,7 +107,7 @@ BUGS = [
     ("hint below what a restarted follower confirmed is ignored", "found", RAFT,
      "if refused <= match {", "if m.Match < match {"),
     ("answer to the first copy of a piece brings nothing", "found", RAFT,
-     "(m.Match >= at || m.Match > confirmed)", "m.Match >= at"),
+     "(m.Match >= at || m.Match > confirmed)", "(m.Match >= at || m.Match > confirmed && false)"),
     ("read during a membership change asks only the new voters", "planted", READ,
      "!n.config.HasQuorum(func(id uint64) bool { return id == n.id || n.readAck[id] == n.readSent })",
      "!majority(n.config.Voters, func(id uint64) bool { return id == n.id || n.readAck[id] == n.readSent })"),
