@@ -100,7 +100,13 @@ BUGS = [
     ("whole term resent for a short conflicting tail", "found", RAFT,
      "next = max(next, n.log.lastOfTerm(m.LogTerm)+1)", "next = max(next, 1)"),
     ("late rejection rewinds a follower", "found", RAFT,
-     "if m.Match < n.match[m.From] {", "if false {"),
+     "if refused <= match {", "if false {"),
+    ("every copy of a rejection is answered", "found", RAFT,
+     "if refused != asked {", "if false {"),
+    ("hint below what a restarted follower confirmed is ignored", "found", RAFT,
+     "if refused <= match {", "if m.Match < match {"),
+    ("answer to the first copy of a piece brings nothing", "found", RAFT,
+     "(m.Match >= at || m.Match > confirmed)", "m.Match >= at"),
     ("read during a membership change asks only the new voters", "planted", READ,
      "!n.config.HasQuorum(func(id uint64) bool { return id == n.id || n.readAck[id] == n.readSent })",
      "!majority(n.config.Voters, func(id uint64) bool { return id == n.id || n.readAck[id] == n.readSent })"),
@@ -124,6 +130,10 @@ UNIT_TEST_ONLY = {
     "writes during a snapshot wait for a heartbeat",
     "whole term resent for a short conflicting tail",
     "late rejection rewinds a follower",
+    "every copy of a rejection is answered",
+    "answer to the first copy of a piece brings nothing",
+    # Needs a restart between two messages of one catch-up.
+    "hint below what a restarted follower confirmed is ignored",
     # Needs a leader replaced in the middle of a change, and a read at that moment.
     "read during a membership change asks only the new voters",
     # The simulator saw it once in 200,000 schedules.

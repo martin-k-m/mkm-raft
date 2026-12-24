@@ -534,7 +534,7 @@ func (n *Node) stepAppend(m Message) {
 		// Consistency check failed. Reject with a hint so the leader can back
 		// nextIndex up toward a common point quickly.
 		index, term := n.log.rejectHint(m.LogIndex)
-		n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Reject: true, Match: index, LogTerm: term})
+		n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Reject: true, LogIndex: m.LogIndex, Match: index, LogTerm: term})
 	}
 }
 
@@ -681,22 +681,36 @@ func (n *Node) stepAppendResp(m Message) {
 		return
 	}
 	if m.Reject {
-		if m.Match < n.match[m.From] {
+		// The rejection names the index it is about, unless it comes from a node
+		// running an older version.
+		if n.next[m.From] == 0 {
+			n.next[m.From] = n.log.lastIndex() + 1 // see sendAppend
+		}
+		asked, match := n.next[m.From]-1, n.match[m.From]
+		refused := m.LogIndex
+		if refused == 0 {
+			refused = asked
+		}
+		if refused <= match {
 			// It has confirmed more than this since, so the rejection is an old
 			// one arriving late. (A voter whose disk was wiped looks the same. It
 			// has to leave the cluster and join again.)
 			return
 		}
-		// Back up and retry from the follower's hint; see rejectHint.
+		if refused != asked {
+			// Something else has been sent since. Every write repeats a question
+			// that has no answer yet, and answering each refusal would send the
+			// same entries as often.
+			return
+		}
+		// Back up and retry from the follower's hint; see rejectHint. The hint can
+		// be below what the follower has confirmed: after a restart it no longer
+		// knows how much of its log is committed.
 		next := m.Match + 1
 		if m.LogTerm != 0 {
 			next = max(next, n.log.lastOfTerm(m.LogTerm)+1)
 		}
-		if next < n.next[m.From] {
-			n.next[m.From] = next
-		} else if n.next[m.From] > 1 {
-			n.next[m.From]--
-		}
+		n.next[m.From] = max(match+1, min(next, refused))
 		if n.next[m.From] > n.log.offset() {
 			delete(n.held, m.From) // entries were refused, so others have to go
 		}
@@ -708,14 +722,18 @@ func (n *Node) stepAppendResp(m Message) {
 	// the whole term, so an older answer must not take that back. It used to, and
 	// a leader that had compacted since then sent a snapshot in place of entries
 	// the follower was waiting for. See docs/BUGS.md §20.
+	confirmed := n.match[m.From]
 	n.match[m.From] = max(n.match[m.From], m.Match)
 	// Never backwards: the answer to a plain heartbeat confirms nothing new, and
 	// only a rejection says that next was too high.
 	n.next[m.From] = max(n.next[m.From], n.match[m.From]+1)
 	n.maybeCommit()
 	// Entries after a snapshot or a large message were held back. This is
-	// the only thing that sends them before the next heartbeat.
-	if at := n.held[m.From]; n.role == Leader && at != 0 && m.Match >= at {
+	// the only thing that sends them before the next heartbeat. An answer that
+	// covers less than what is held still counts if it confirms something new: it
+	// was sent twice, with more in it the second time, and the transport drops a
+	// second copy while the first is on its way.
+	if at := n.held[m.From]; n.role == Leader && at != 0 && (m.Match >= at || m.Match > confirmed) {
 		delete(n.held, m.From)
 		n.sendAppend(m.From)
 	}

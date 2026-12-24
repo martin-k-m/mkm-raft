@@ -860,6 +860,23 @@ node may campaign until its removal commits. Two of them with different long log
 took turns leading, each undoing what the other had sent, for as long as the
 simulator ran. The leader now keeps sending to them until the removal commits.
 
+Review found three more faults in the first version, all about answers that cross
+with something else:
+
+- A follower that restarted with a conflicting tail stayed behind for ever. After a
+  restart it knows less to be committed, so where it asked to continue was below what
+  it had confirmed, and the leader took that for an old message. The simulator had
+  missed this.
+- Every write repeats a question the follower has not answered yet, and every refusal
+  brought another piece. Over a link of 2 MB/s with 40 ms delay, 4 MB took 6.4 to 6.8
+  seconds and 11 MB. It now takes 2.6 to 3.0 seconds and 4 to 5 MB (three runs each).
+- When a piece was sent again with more in it and the transport dropped that copy, the
+  next piece waited for a heartbeat.
+
+A rejection now names the index it refuses, and the leader ignores one that is not
+about its latest question. Nodes from before this do not name it, and are treated as
+before in that respect.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability

@@ -154,7 +154,8 @@ type Message struct {
 
 	// Vote / App consistency fields. For MsgVote these describe the candidate's
 	// log; for MsgApp they describe the entry preceding Entries. A rejecting
-	// MsgAppResp puts the term of its own conflicting entry in LogTerm.
+	// MsgAppResp repeats the LogIndex it refuses, and puts the term of its own
+	// conflicting entry in LogTerm.
 	LogIndex uint64
 	LogTerm  uint64
 

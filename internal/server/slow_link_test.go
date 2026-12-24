@@ -54,6 +54,20 @@ type slowLink struct {
 	up    atomic.Bool
 	bytes atomic.Int64
 	wire  sync.Mutex
+
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+// unplug closes every connection and accepts none until up is set again.
+func (s *slowLink) unplug() {
+	s.up.Store(false)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.conns {
+		c.Close()
+	}
+	s.conns = nil
 }
 
 func newSlowLink(t *testing.T, to string, rate int, delay time.Duration) *slowLink {
@@ -74,6 +88,9 @@ func newSlowLink(t *testing.T, to string, rate int, delay time.Duration) *slowLi
 				in.Close()
 				continue
 			}
+			s.mu.Lock()
+			s.conns = append(s.conns, in)
+			s.mu.Unlock()
 			go s.carry(in, to)
 		}
 	}()
@@ -137,9 +154,10 @@ func catchUpOverASlowLink(t *testing.T, base int, threshold uint64) {
 	}
 	cable := newSlowLink(t, real[3], 2<<20, 40*time.Millisecond)
 	slow := map[uint64]string{1: real[1], 2: real[2], 3: cable.addr}
+	dirs := map[uint64]string{1: t.TempDir(), 2: t.TempDir(), 3: t.TempDir()}
 	start := func(id uint64, addrs map[uint64]string) *Server {
 		srv, err := New(Config{
-			ID: id, Peers: ids, Addrs: addrs, DataDir: t.TempDir(),
+			ID: id, Peers: ids, Addrs: addrs, DataDir: dirs[id],
 			ElectionTick: 10, HeartbeatTick: 2, TickInterval: 10 * time.Millisecond, SnapshotThreshold: threshold,
 		})
 		if err != nil {
@@ -152,6 +170,17 @@ func catchUpOverASlowLink(t *testing.T, base int, threshold uint64) {
 		return srv
 	}
 	two := []*Server{start(1, slow), start(2, slow)}
+
+	// The third node gets a few entries and then stops, so that it holds a part of
+	// the log when it comes back.
+	third := start(3, real)
+	cable.up.Store(true)
+	for range 8 {
+		putThroughLeader(t, []*Server{two[0], two[1], third}, fsm.EncodePut([]byte("early"), []byte("v")), 10*time.Second)
+	}
+	awaitStatus(t, third, 10*time.Second, func(s Status) bool { return s.Applied >= 8 }, "the first entries")
+	third.Stop()
+	cable.unplug()
 	for i := range 16 {
 		putThroughLeader(t, two, fsm.EncodePut([]byte{byte(i)}, bytes.Repeat([]byte{1}, 256<<10)), 10*time.Second)
 	}
@@ -187,7 +216,8 @@ func catchUpOverASlowLink(t *testing.T, base int, threshold uint64) {
 	}()
 	defer func() { close(stop); <-stopped }()
 
-	third := start(3, real)
+	cable.bytes.Store(0)
+	third = start(3, real)
 	cable.up.Store(true)
 	began := time.Now()
 	for end := time.Now().Add(20 * time.Second); third.Status().Applied < target && time.Now().Before(end); {
@@ -206,7 +236,7 @@ func catchUpOverASlowLink(t *testing.T, base int, threshold uint64) {
 		t.Errorf("%d elections while it caught up", elections)
 	}
 	// It lacks 4 MB. A snapshot may be sent twice, since there is a newer one by then.
-	if megabytes > 14 {
+	if megabytes > 9 {
 		t.Errorf("%.1f MB were sent for 4 MB that it lacked", megabytes)
 	}
 }
