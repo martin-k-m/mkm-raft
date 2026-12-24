@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,54 +39,82 @@ func TestSlowSnapshotStillInstalls(t *testing.T) {
 		last = max(last, n.srv.node.Term())
 	}
 	t.Logf("tick %d: committed %d of %d, %d elections", w.tick, behind.srv.node.Committed(), want, last-first)
-	if behind.srv.node.Committed() < want || last-first > 3 {
+	if behind.srv.node.Committed() < want || last != first {
 		t.Fatalf("the follower never got its snapshot or kept deposing leaders: %d elections", last-first)
 	}
 }
 
-// slowLink forwards connections to addr at rate bytes per second for all of them
-// together, as one network cable would.
-func slowLink(t *testing.T, addr string, rate int) string {
+// slowLink is one network cable: it carries rate bytes per second for all
+// connections together, and each byte arrives delay later. Nobody answers at the
+// other end until up is set.
+type slowLink struct {
+	addr  string
+	rate  int
+	delay time.Duration
+	up    atomic.Bool
+	bytes atomic.Int64
+	wire  sync.Mutex
+}
+
+func newSlowLink(t *testing.T, to string, rate int, delay time.Duration) *slowLink {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	var wire sync.Mutex
+	s := &slowLink{addr: l.Addr().String(), rate: rate, delay: delay}
 	go func() {
 		for {
 			in, err := l.Accept()
 			if err != nil {
 				return
 			}
-			go func() {
-				defer in.Close()
-				out, err := net.Dial("tcp", addr)
-				if err != nil {
-					return
-				}
-				defer out.Close()
-				go func() { io.Copy(in, out); in.Close() }()
-				b := make([]byte, 8<<10)
-				for {
-					n, err := in.Read(b)
-					if n > 0 {
-						wire.Lock()
-						time.Sleep(time.Duration(n) * time.Second / time.Duration(rate))
-						wire.Unlock()
-						if _, err := out.Write(b[:n]); err != nil {
-							return
-						}
-					}
-					if err != nil {
-						return
-					}
-				}
-			}()
+			if !s.up.Load() {
+				in.Close()
+				continue
+			}
+			go s.carry(in, to)
 		}
 	}()
-	return l.Addr().String()
+	return s
+}
+
+func (s *slowLink) carry(in net.Conn, to string) {
+	defer in.Close()
+	out, err := net.Dial("tcp", to)
+	if err != nil {
+		return
+	}
+	defer out.Close()
+	go func() { io.Copy(in, out); in.Close() }()
+
+	type chunk struct {
+		b  []byte
+		at time.Time
+	}
+	travelling := make(chan chunk, 1024)
+	defer close(travelling)
+	go func() {
+		for c := range travelling {
+			time.Sleep(time.Until(c.at))
+			if _, err := out.Write(c.b); err != nil {
+				in.Close()
+			}
+		}
+	}()
+	for {
+		b := make([]byte, 8<<10)
+		n, err := in.Read(b)
+		if err != nil {
+			return
+		}
+		s.wire.Lock()
+		time.Sleep(time.Duration(n) * time.Second / time.Duration(s.rate))
+		s.wire.Unlock()
+		s.bytes.Add(int64(n))
+		travelling <- chunk{b[:n], time.Now().Add(s.delay)}
+	}
 }
 
 // The same as TestSlowSnapshotStillInstalls over real sockets: 4 MB of state, a
@@ -106,7 +135,8 @@ func catchUpOverASlowLink(t *testing.T, base int, threshold uint64) {
 	for _, id := range ids {
 		real[id] = fmt.Sprintf("127.0.0.1:%d", base+int(id))
 	}
-	slow := map[uint64]string{1: real[1], 2: real[2], 3: slowLink(t, real[3], 2<<20)}
+	cable := newSlowLink(t, real[3], 2<<20, 40*time.Millisecond)
+	slow := map[uint64]string{1: real[1], 2: real[2], 3: cable.addr}
 	start := func(id uint64, addrs map[uint64]string) *Server {
 		srv, err := New(Config{
 			ID: id, Peers: ids, Addrs: addrs, DataDir: t.TempDir(),
@@ -124,6 +154,19 @@ func catchUpOverASlowLink(t *testing.T, base int, threshold uint64) {
 	two := []*Server{start(1, slow), start(2, slow)}
 	for i := range 16 {
 		putThroughLeader(t, two, fsm.EncodePut([]byte{byte(i)}, bytes.Repeat([]byte{1}, 256<<10)), 10*time.Second)
+	}
+	// A leader elected now does not know what the third node holds. It has to ask,
+	// and every write asks again before the first answer is back.
+	old := awaitLeader(t, two, 5*time.Second)
+	next := two[0]
+	if next == old {
+		next = two[1]
+	}
+	if _, err := old.TransferLeadership(next.cfg.ID); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); next.Status().Role != raft.Leader && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
 	}
 	before := awaitLeader(t, two, 5*time.Second).Status().Term
 
@@ -145,12 +188,25 @@ func catchUpOverASlowLink(t *testing.T, base int, threshold uint64) {
 	defer func() { close(stop); <-stopped }()
 
 	third := start(3, real)
+	cable.up.Store(true)
+	began := time.Now()
 	for end := time.Now().Add(20 * time.Second); third.Status().Applied < target && time.Now().Before(end); {
 		time.Sleep(20 * time.Millisecond)
 	}
 	st := third.Status()
-	t.Logf("third node: snapshot %d, applied %d of %d, and %d elections", st.SnapshotIndex, st.Applied, target, max(st.Term, two[0].Status().Term)-before)
+	elections := max(st.Term, two[0].Status().Term) - before
+	megabytes := float64(cable.bytes.Load()) / (1 << 20)
+	t.Logf("third node: snapshot %d, applied %d of %d after %v, %.1f MB sent, %d elections",
+		st.SnapshotIndex, st.Applied, target, time.Since(began).Round(time.Millisecond), megabytes, elections)
 	if st.Applied < target {
 		t.Fatal("the third node never caught up")
+	}
+	// A slow machine may cause an election or two. The bugs caused over a hundred.
+	if elections > 3 {
+		t.Errorf("%d elections while it caught up", elections)
+	}
+	// It lacks 4 MB. A snapshot may be sent twice, since there is a newer one by then.
+	if megabytes > 14 {
+		t.Errorf("%.1f MB were sent for 4 MB that it lacked", megabytes)
 	}
 }
