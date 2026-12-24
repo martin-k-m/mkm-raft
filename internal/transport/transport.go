@@ -12,8 +12,10 @@ package transport
 
 import (
 	"math/rand"
+	"net"
 	"net/rpc"
 	"sync"
+	"time"
 
 	"github.com/martin-k-m/quorum/internal/raft"
 )
@@ -36,7 +38,8 @@ import (
 type Sender struct {
 	mu      sync.Mutex
 	addrs   map[uint64]string // peer id -> "host:port", set once via SetAddrs
-	clients map[uint64]*rpc.Client
+	links   map[linkKey]*link
+	closed  bool
 	blocked map[uint64]bool
 
 	// dropRate, set via SetDropRate, is the probability (checked once per
@@ -48,11 +51,35 @@ type Sender struct {
 	dropRate float64
 }
 
+// linkKey: a snapshot gets a connection of its own, because a large one would
+// otherwise hold up every heartbeat behind it.
+type linkKey struct {
+	to       uint64
+	snapshot bool
+}
+
+type link struct {
+	dialing sync.Mutex  // held while connecting, so that concurrent sends share one connection
+	c       *rpc.Client // guarded by Sender.mu, as is unanswered
+	// unanswered counts the messages sent and not yet acknowledged. A peer that
+	// is paused or cut off answers none of them, and each holds its entries.
+	unanswered int
+}
+
+const (
+	maxUnanswered = 256
+	dialTimeout   = 5 * time.Second
+	// answerTimeout is for a connection that has gone silent. A peer answers as
+	// soon as the message is queued there. It does not apply to snapshots, which
+	// may take long just to send.
+	answerTimeout = 10 * time.Second
+)
+
 // NewSender builds a Sender with no known addresses; call SetAddrs before
 // the first Send, or messages to unknown peers are silently dropped (the
 // same fate as a dial failure — Raft's retry behavior covers it).
 func NewSender() *Sender {
-	return &Sender{addrs: map[uint64]string{}, clients: map[uint64]*rpc.Client{}, blocked: map[uint64]bool{}}
+	return &Sender{addrs: map[uint64]string{}, links: map[linkKey]*link{}, blocked: map[uint64]bool{}}
 }
 
 // SetAddrs replaces the full peer id -> address table.
@@ -80,9 +107,16 @@ func (s *Sender) Block(id uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.blocked[id] = true
-	if c, ok := s.clients[id]; ok {
-		c.Close()
-		delete(s.clients, id)
+	s.hangUp(id)
+}
+
+// hangUp closes the connections to id. The caller holds s.mu.
+func (s *Sender) hangUp(id uint64) {
+	for _, snapshot := range []bool{false, true} {
+		if l := s.links[linkKey{id, snapshot}]; l != nil && l.c != nil {
+			l.c.Close()
+			l.c = nil
+		}
 	}
 }
 
@@ -103,68 +137,99 @@ func (s *Sender) UnblockAll() {
 
 // Send delivers msg to msg.To asynchronously; the call returns immediately
 // and does not wait for the peer to respond, matching Raft's own assumption
-// that a sent message may be lost, delayed, or arrive after its retry.
+// that a sent message may be lost, delayed, or arrive after its retry. A message
+// to a peer that already has too many unanswered is dropped.
 func (s *Sender) Send(msg raft.Message) {
+	key := linkKey{msg.To, msg.Type == raft.MsgSnap}
+	limit := maxUnanswered
+	if key.snapshot {
+		limit = 1 // the leader repeats it on every heartbeat
+	}
+
 	s.mu.Lock()
-	blocked := s.blocked[msg.To]
-	dropRate := s.dropRate
-	s.mu.Unlock()
-	if blocked || (dropRate > 0 && rand.Float64() < dropRate) {
+	defer s.mu.Unlock()
+	addr, known := s.addrs[msg.To]
+	if !known || s.closed || s.blocked[msg.To] || (s.dropRate > 0 && rand.Float64() < s.dropRate) {
 		return
 	}
+	l := s.links[key]
+	if l == nil {
+		l = &link{}
+		s.links[key] = l
+	}
+	if l.unanswered >= limit {
+		return
+	}
+	l.unanswered++
 	go func() {
-		c, addr, ok := s.clientFor(msg.To)
-		if !ok {
-			return
-		}
-		var ack bool
-		if err := c.Call("Node.Step", msg, &ack); err != nil {
-			s.dropClient(msg.To, addr)
-		}
+		s.deliver(l, addr, msg)
+		s.mu.Lock()
+		l.unanswered--
+		s.mu.Unlock()
 	}()
 }
 
-func (s *Sender) clientFor(id uint64) (*rpc.Client, string, bool) {
-	s.mu.Lock()
-	addr, known := s.addrs[id]
-	c, cached := s.clients[id]
-	s.mu.Unlock()
-	if !known {
-		return nil, "", false
+func (s *Sender) deliver(l *link, addr string, msg raft.Message) {
+	c := s.connect(l, addr, msg.To)
+	if c == nil {
+		return
 	}
-	if cached {
-		return c, addr, true
+	if msg.Type != raft.MsgSnap {
+		silent := time.AfterFunc(answerTimeout, func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if l.c == c {
+				s.hangUp(msg.To)
+			}
+		})
+		defer silent.Stop()
 	}
-	nc, err := rpc.Dial("tcp", addr)
-	if err != nil {
-		return nil, addr, false
+	var ack bool
+	if err := c.Call("Node.Step", msg, &ack); err != nil {
+		// Only this connection: another message may have replaced it already.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if l.c == c {
+			l.c = nil
+		}
+		c.Close()
 	}
-	s.mu.Lock()
-	s.clients[id] = nc
-	s.mu.Unlock()
-	return nc, addr, true
 }
 
-// dropClient discards a cached connection to id if it still points at addr
-// (it may already have been replaced by a concurrent redial), so the next
-// Send attempts a fresh dial instead of reusing a connection that just failed.
-func (s *Sender) dropClient(id uint64, addr string) {
+// connect returns the link's connection, dialing if there is none, or nil.
+func (s *Sender) connect(l *link, addr string, to uint64) *rpc.Client {
+	l.dialing.Lock()
+	defer l.dialing.Unlock()
+	s.mu.Lock()
+	c := l.c
+	s.mu.Unlock()
+	if c != nil {
+		return c
+	}
+	conn, err := net.DialTimeout("tcp", addr, dialTimeout)
+	if err != nil {
+		return nil
+	}
+	c = rpc.NewClient(conn)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.addrs[id] == addr {
-		if c, ok := s.clients[id]; ok {
-			c.Close()
-			delete(s.clients, id)
-		}
+	if s.closed || s.blocked[to] {
+		c.Close()
+		return nil
 	}
+	l.c = c
+	return c
 }
 
-// Close closes every cached connection.
+// Close closes every connection. Later sends are dropped.
 func (s *Sender) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id, c := range s.clients {
-		c.Close()
-		delete(s.clients, id)
+	s.closed = true
+	for _, l := range s.links {
+		if l.c != nil {
+			l.c.Close()
+			l.c = nil
+		}
 	}
 }
