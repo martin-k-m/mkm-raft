@@ -175,7 +175,7 @@ The design and the choices with a real alternative are in [docs/DESIGN.md](docs/
 
 | Test | Result | When it runs |
 |---|---|---|
-| `go test ./... -race` | 141 top-level tests pass, 0 fail. 6 more need a flag and were skipped | Every pull request and push to main |
+| `go test ./... -race` | 144 top-level tests pass, 0 fail. 6 more need a flag and were skipped | Every pull request and push to main |
 | 3 nodes, one cut off mid-run | 25 schedules, 3,003 operations, 0 violations | Every pull request and push to main |
 | Membership changes during a partition | 15 schedules, 2,410 operations, 0 violations | Every pull request and push to main |
 | Log compaction on | 10 schedules, 1,201 operations, 0 violations | Every pull request and push to main |
@@ -248,13 +248,15 @@ The write path is limited by `fsync`: a CPU profile of the write path without ba
 
 At 64 clients, the same harness without batching did 849 writes per second at a median of 73 ms.
 
-Reads used to commit an empty log entry each. Now one round of messages answers every read that is waiting. `go run ./cmd/demo` before and after, on one laptop, median of three alternating runs:
+Reads used to commit one empty log entry each, with its own `fsync`. Now they use batched `ReadIndex`: one round of messages answers every read that is waiting. `go run ./cmd/demo` before and after, 3 nodes on loopback on one laptop, median of three alternating runs:
 
 | Clients reading | Before | After | Median latency before | After |
 |---:|---:|---:|---:|---:|
 | 1 | 302 reads/s | 1,532 reads/s | 2.9 ms | 0.5 ms |
 | 16 | 594 reads/s | 15,801 reads/s | 26.0 ms | 0.9 ms |
 | 64 | 525 reads/s | 36,703 reads/s | 115.0 ms | 1.6 ms |
+
+Much of that gain is batching, which writes already had: they did 8,341 per second at 64 clients in the same runs. The rest is not touching the disk.
 
 The write numbers were measured with all nodes in one process on one Windows machine, over loopback, so there is no real network delay. They use a 10 ms tick; `quorum serve` defaults to 100 ms, so elections take about 1 to 2 seconds there. Method and full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Run them with [`bench/run.sh`](bench) or `bench\run.ps1`.
 

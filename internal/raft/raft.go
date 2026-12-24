@@ -513,7 +513,8 @@ func (n *Node) stepAppend(m Message) {
 	} else {
 		// Consistency check failed. Reject with a hint so the leader can back
 		// nextIndex up toward a common point quickly.
-		n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Reject: true, Match: n.log.rejectHint(m.LogIndex)})
+		index, term := n.log.rejectHint(m.LogIndex)
+		n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Reject: true, Match: index, LogTerm: term})
 	}
 }
 
@@ -669,10 +670,16 @@ func (n *Node) stepAppendResp(m Message) {
 		return
 	}
 	if m.Reject {
-		// Back up and retry. Use the follower's hint, but never below 1.
+		if m.Match < n.match[m.From] {
+			// It has confirmed more than this since, so the rejection is an old
+			// one arriving late. (A voter whose disk was wiped looks the same. It
+			// has to leave the cluster and join again.)
+			return
+		}
+		// Back up and retry from the follower's hint; see rejectHint.
 		next := m.Match + 1
-		if next < 1 {
-			next = 1
+		if m.LogTerm != 0 {
+			next = max(next, n.log.lastOfTerm(m.LogTerm)+1)
 		}
 		if next < n.next[m.From] {
 			n.next[m.From] = next

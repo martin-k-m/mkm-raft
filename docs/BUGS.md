@@ -785,9 +785,13 @@ simulator waits.
 The weakness is older than this run. New read traffic in the simulator changed
 every schedule, and one of the new ones reached it.
 
-**Fix:** the follower's rejection now names the end of the previous term in its log,
-so the leader steps back a term at a time. Pinned by
-`TestALongConflictingTailIsRepairedQuickly` in `internal/raft/repair_test.go`.
+**Fix:** the follower's rejection now names the term it holds at the conflict, and
+where the term before it ends. The leader continues from its own last entry of that
+term, or from there if it has none. The first version of this fix sent only the second part,
+so three wrong entries at the end of a long term cost the whole term, or a snapshot.
+Review caught that. It also caught that a late rejection could move a follower back
+below what it had confirmed; it is now ignored. A voter whose disk was wiped has to
+leave the cluster and join again. Pinned by `internal/raft/repair_test.go`.
 There is still no pre-vote, so elections can still be started for nothing.
 
 ## What has not been found

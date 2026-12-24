@@ -318,6 +318,12 @@ A read no longer writes a log entry. The leader asks the other nodes whether it
 still leads, and one question answers every read that was waiting when it was
 sent. [DECISIONS.md](DECISIONS.md) §3 says why that is safe.
 
+The comparison is **batched `ReadIndex` against one log entry and one `fsync` per
+read, 3 nodes on loopback**. It is not a general speedup. Much of the gain is
+batching: writes, which touch the disk but were already batched, did 8,341 per second at
+64 clients in the same runs. With one client there is nothing to batch, and the gain
+is about 5 times. Over a real network a read also waits for a real round trip.
+
 `go run ./cmd/demo` before and after the change: 3 nodes as 3 processes, 128 byte
 values, 3 s per row, snapshot every 1,000 entries. Three runs of each, taking
 turns, on 23 December 2026. Each figure is the median of its three. Intel Core

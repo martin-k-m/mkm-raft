@@ -153,7 +153,8 @@ type Message struct {
 	Term uint64 // sender's term
 
 	// Vote / App consistency fields. For MsgVote these describe the candidate's
-	// log; for MsgApp they describe the entry preceding Entries.
+	// log; for MsgApp they describe the entry preceding Entries. A rejecting
+	// MsgAppResp puts the term of its own conflicting entry in LogTerm.
 	LogIndex uint64
 	LogTerm  uint64
 

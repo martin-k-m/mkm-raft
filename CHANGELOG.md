@@ -19,8 +19,9 @@ milestones are done, and they ship together as 0.1.0.
 ### Changed
 
 - Reads no longer write a log entry. The leader confirms with a majority that it
-  still leads, once for all waiting reads. On one laptop with 64 clients: 525
-  reads/s before, 36,703 after. A node running an older version does not answer the new
+  still leads, once for all waiting reads. 3 nodes on loopback, 64 clients: 525
+  reads/s with one log entry and fsync per read, 36,703 with batched `ReadIndex`.
+  Much of that is batching. A node running an older version does not answer the new
   message, so upgrade a majority before relying on reads. See
   [docs/DECISIONS.md](docs/DECISIONS.md) §3.
 

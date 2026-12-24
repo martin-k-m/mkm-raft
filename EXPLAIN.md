@@ -85,12 +85,11 @@ checker accepts either.
 
 `tools/planted_bugs.py` puts bugs back one at a time, in a copy of the
 repository, and runs the simulator on each. A bug the simulator does not report
-would mean a clean run says nothing about that kind of mistake. Seven of them are
-out of its reach and only a unit test catches them: two need rare messages
-(`internal/raft/repair_test.go`), two sit in the real disk code that the
-simulator replaces (`internal/storage/fs_test.go`), two only make writes slow
-(`internal/raft/stall_test.go`), and one showed up once in 200,000 schedules
-(`internal/raft/repair_test.go`).
+would mean a clean run says nothing about that kind of mistake. Some are
+out of its reach and only a unit test catches them, listed as `UNIT_TEST_ONLY` in
+that file: some need rare messages (`internal/raft/repair_test.go`), two sit in the real disk code that the
+simulator replaces (`internal/storage/fs_test.go`), and some only cost time
+(`internal/raft/stall_test.go`).
 
 A clean result can also be the simulator's own fault. It once wrote extra entries
 at the end of each run, which hid requests that were never answered
