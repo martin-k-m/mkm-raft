@@ -319,7 +319,8 @@ because it is the only node that can replicate that entry, and then steps down.
 The other half of membership changes is disruption rather than safety. A
 removed server is never told it was removed, so it times out forever and
 campaigns at ever-rising terms, and a bare Raft node would step down for each
-one. Two rules stop that: a vote request from a node outside the current
+one. Pre-vote ([DECISIONS.md](DECISIONS.md) §10) already keeps its term from rising.
+Two older rules stop the rest: a vote request from a node outside the current
 configuration is **ignored outright**, not merely rejected, so it cannot even
 raise the recipient's term; and a node that is not a voter in its own
 configuration does not campaign once the entry that removed it has committed.

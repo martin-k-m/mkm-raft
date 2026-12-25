@@ -792,7 +792,7 @@ so three wrong entries at the end of a long term cost the whole term, or a snaps
 Review caught that. It also caught that a late rejection could move a follower back
 below what it had confirmed; it is now ignored. A voter whose disk was wiped has to
 leave the cluster and join again under a new id. Pinned by `internal/raft/repair_test.go`.
-There is still no pre-vote, so elections can still be started for nothing.
+§27 later stopped nodes from starting elections for nothing.
 
 ## 22. A read error at startup deleted the log
 
@@ -876,6 +876,26 @@ with something else:
 A rejection now names the index it refuses, and the leader ignores one that is not
 about its latest question. Nodes from before this do not name it, and are treated as
 before in that respect.
+
+## 27. One bad link could stop the cluster, or depose its leader for nothing
+
+**A leader that could send and not receive stopped everything.** Its heartbeats kept
+the others from starting an election, and it never heard the answers it needed to
+commit. No write succeeded for as long as the link stayed that way.
+
+**A node that had been cut off deposed the leader when it came back.** Alone, it had
+started election after election, each in a higher term. The first message with that
+term made the leader step down, and the returning node then lost the election.
+
+**Fix:** check-quorum for the first and pre-vote for the second. Each needs the other;
+[DECISIONS.md](DECISIONS.md) §10 says what they cost, with numbers. Pinned by
+`internal/raft/quorum_test.go`.
+
+The first version of check-quorum had a bug of its own. The voters that a membership
+change adds count at once, and the check could come a tick later, before they had
+answered anything. The leader then stepped down in the middle of the change. A test in
+`internal/testsim` that was already there caught it. The check now starts over when the
+configuration changes.
 
 ## What has not been found
 

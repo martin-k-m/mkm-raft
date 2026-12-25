@@ -207,8 +207,8 @@ func TestALearnerDoesNotDisturbAnElection(t *testing.T) {
 }
 
 // The failure the nightly run saw in TestALearnerDoesNotDisturbAnElection, made
-// on purpose. A leader that is cut off keeps believing it leads (there is no
-// CheckQuorum), so a write on it is appended and waits. The other two voters
+// on purpose. A leader that is cut off believes for a while that it still
+// leads (see internal/raft/prevote.go), so a write on it is appended and waits. The other two voters
 // elect a new leader at a higher term. When the cut heals, the old leader steps
 // down and its waiting write is answered "not committed (this node lost
 // leadership ...)". A test that writes through a leader handle it grabbed

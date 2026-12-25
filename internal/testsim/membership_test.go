@@ -63,6 +63,11 @@ func TestMembershipChangeUnderALossyNetwork(t *testing.T) {
 
 		// The surviving cluster still works, and every node that is still a
 		// voter agrees on the log.
+		// Two voters need every answer, so with messages being lost their leader
+		// steps down now and then. Wait for one.
+		for i := 0; i < 200 && len(net.Leaders()) == 0; i++ {
+			net.Run(1)
+		}
 		leader = leaderOf(t, net)
 		net.Propose(leader, "after")
 		net.Run(200)

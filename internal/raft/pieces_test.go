@@ -120,12 +120,14 @@ func TestANodeBeingRemovedKeepsHearingFromTheLeader(t *testing.T) {
 		net.deliver(sent...)
 		net.deliver(append(net.nodes[2].ReadMessages(), leaving.ReadMessages()...)...)
 	}
-	net.isolate(2) // so the final entry cannot commit
+	// Node 2 answers heartbeats and does not get the final entry, so that cannot
+	// commit and the leader still has its majority.
 	for range 10 * leaving.baseElection {
 		leader.Tick()
 		leaving.Tick()
 		net.deliver(to(3, leader.ReadMessages())...)
 		net.deliver(to(1, leaving.ReadMessages())...)
+		net.deliver(Message{Type: MsgAppResp, From: 2, To: 1, Term: leader.Term()})
 		if leaving.Role() != Follower {
 			t.Fatal("the node being removed heard nothing and started an election")
 		}

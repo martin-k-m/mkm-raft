@@ -42,6 +42,16 @@ func TestACutOffLeaderNeverAnswersARead(t *testing.T) {
 	}
 
 	w.side[old.id] = 1
+	// Answers from before the cut are still on their way to it, or it would step
+	// down before there is a new leader.
+	other := w.voters[0]
+	if other == old.id {
+		other = w.voters[1]
+	}
+	for at := range 300 {
+		late := raft.Message{Type: raft.MsgAppResp, From: other, To: old.id, Term: old.srv.node.Term()}
+		w.net = append(w.net, simFlight{at: w.tick + at, m: late})
+	}
 	before := get(old) // asked before there is a newer leader
 	leader := w.runUntilLeader(t, old.srv.node.Term())
 	put(leader, "new")

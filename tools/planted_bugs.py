@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RAFT, LOG, SNAP = "internal/raft/raft.go", "internal/raft/log.go", "internal/raft/snapshot.go"
 SERVER = "internal/server/server.go"
 READ = "internal/raft/read.go"
+PREVOTE = "internal/raft/prevote.go"
 DISK, DISKSNAP = "internal/storage/storage.go", "internal/storage/snapshot.go"
 REALDISK = "internal/storage/fs.go"
 
@@ -118,6 +119,26 @@ BUGS = [
      "return n.readSent + 1, index, true", "return n.readSent, index, true"),
     ("new leader reads before its first entry commits", "planted", READ,
      "index = max(n.log.committed, n.termStart)", "index = n.log.committed"),
+    ("votes from the pre-vote count in the election", "planted", RAFT,
+     "n.vote = n.id // vote for self\n\tn.lead = None\n\tn.votes = map[uint64]bool{n.id: true}",
+     "n.vote = n.id // vote for self\n\tn.lead = None\n\tn.votes[n.id] = true"),
+    ("a pre-vote raises the term", "planted", PREVOTE,
+     "return m.Type != MsgPreVote && (m.Type != MsgPreVoteResp || m.Reject)", "return true"),
+    ("pre-vote granted although the leader is alive", "planted", PREVOTE,
+     "m.Term > n.term && !n.hearsLeader() && n.log", "m.Term > n.term && n.log"),
+    ("pre-vote granted to a node with an older log", "planted", PREVOTE,
+     " && n.log.upToDate(m.LogIndex, m.LogTerm)", ""),
+    ("refused pre-vote does not tell the newer term", "planted", PREVOTE,
+     "Term: n.term, Reject: true})", "Term: min(n.term, m.Term-1), Reject: true})"),
+    ("leader without a majority keeps leading", "planted", PREVOTE,
+     "if !n.config.HasQuorum(func(id uint64) bool { return id == n.id || n.heard[id] }) {", "if false {"),
+    ("check-quorum counts answers from long ago", "planted", PREVOTE,
+     "\tclear(n.heard)\n", ""),
+    ("new voters get no time to answer the leader", "planted", RAFT,
+     "\t\tn.sinceCheck = 0 // new voters get the full time to answer\n", ""),
+    ("check-quorum asks only the new voters", "planted", PREVOTE,
+     "!n.config.HasQuorum(func(id uint64) bool { return id == n.id || n.heard[id] })",
+     "!majority(n.config.Voters, func(id uint64) bool { return id == n.id || n.heard[id] })"),
 ]
 
 UNIT_TEST_ONLY = {
@@ -136,10 +157,22 @@ UNIT_TEST_ONLY = {
     "hint below what a restarted follower confirmed is ignored",
     # Needs a leader replaced in the middle of a change, and a read at that moment.
     "read during a membership change asks only the new voters",
+    # Rare since nodes ask before an election: it no longer showed in 5,000 schedules.
+    "newer candidate ignored by a node with an old configuration",
     # The simulator saw it once in 200,000 schedules.
     "long conflicting tail backed up one entry at a time",
     # Rare: one seed in 5,000 sees it.
     "read joins the round that is already out",
+    # Who may disturb the cluster is no question of safety, and the simulator
+    # heals every fault before it asks whether the cluster works.
+    "a pre-vote raises the term",
+    "pre-vote granted although the leader is alive",
+    "pre-vote granted to a node with an older log",
+    "refused pre-vote does not tell the newer term",
+    "leader without a majority keeps leading",
+    "check-quorum counts answers from long ago",
+    "check-quorum asks only the new voters",
+    "new voters get no time to answer the leader",
 }
 
 SUMMARY = re.compile(r"(\d+) schedules, (\d+) with a violation")

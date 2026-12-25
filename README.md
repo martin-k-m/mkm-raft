@@ -8,7 +8,7 @@ The project used to be named quorum. The command, the Go module and the dashboar
 
 **Measured:** 200 randomized schedules over real sockets, with partitions, a lossy network and node restarts, 0 violations (nightly soak, 24 December 2026). That soak stops nodes cleanly and never cuts power. A separate crash simulator does, on a simulated disk and network: 20,000 schedules, 366,951 power cuts and 157,291 process crashes, 0 violations (CI, 24 December 2026). [All results](#how-it-was-tested).
 
-**Known bugs:** a leader that stops receiving can stall the cluster. See [open bugs](#open-bugs).
+**Known limits:** a power cut can lose acknowledged data on some drives and on Windows with compaction. See [open bugs](#open-bugs).
 
 <img src="docs/img/dashboard.png" width="640" alt="The cluster dashboard: node 3 is stopped, node 2 leads term 2, and a write has committed on the two remaining nodes">
 
@@ -269,7 +269,6 @@ Found by test passes and reviews on 24 December 2026. Each is on `main`. They we
 
 | Bug | State |
 |---|---|
-| If messages to the leader are lost while its heartbeats arrive, the cluster stops and elects no new leader | Fix in [PR 28](https://github.com/martin-k-m/mkm-raft/pull/28) (check-quorum and pre-vote), not merged |
 | A node that rejoins with an empty disk under its old id can overwrite committed entries | Use a new id. The code cannot check this |
 | Recovery rewrites the log in place. A drive that destroys a sector when power fails mid-write can lose acknowledged entries | Open. Shown on a model of such a drive |
 | On Windows, compaction relies on a rename that is never made durable, so a power cut can lose acknowledged entries | Open. Shown on a simulated disk |
@@ -280,18 +279,20 @@ Found by test passes and reviews on 24 December 2026. Each is on `main`. They we
 - Every `get` waits for one round trip to a majority. There is no lease read and no follower read.
 - Replication is not pipelined.
 - The peer protocol is `net/rpc` over plain TCP with no TLS and no authentication. Run it only on a network you control. See [SECURITY.md](SECURITY.md).
-- A request sent to a leader that has lost its majority waits until the majority returns or the node stops. The command line does not set a timeout.
+- A write sent to a leader that then loses its majority waits until that node hears from the cluster again or stops. A read is refused once the leader steps down, after one to two election timeouts. The command line does not set a timeout.
+- Writes may stop during a rolling upgrade from a version without pre-vote. Such a node does not ignore a pre-vote: it moves to the higher term first, then does not answer. While a majority runs the old version, an upgraded node cannot be elected, and even one old node can block a three node cluster while the third node is down.
 - The command line does not follow the leader hint. You retry.
-- No pre-vote and no check-quorum. A cut-off leader keeps calling itself leader, though its writes do not commit.
+- Recovery rewrites the log in place. A drive that destroys a sector when power fails in the middle of a write can therefore lose acknowledged data.
+- On Windows, compaction relies on a rename that is not made durable.
+- A leader that hears from no majority for one to two election timeouts steps down, so a very bad network leaves it without a leader more of the time than before: with three nodes from about 40% of messages lost, with five from about 50%. See [docs/DECISIONS.md](docs/DECISIONS.md) §10.
 - Log compaction is off by default. Without `-snapshot-threshold`, the log grows without bound and a restart replays all of it.
 - A snapshot travels to a follower in one message. Log entries travel in pieces of at most 1 MB, one at a time.
 - The election timeout has to be several times the slowest disk sync, since a vote takes a few of them. With timeouts of 100 to 200 ms and syncs slowed to 60 ms, a test cluster kept holding elections. The default is 1 to 2 seconds.
-- A node removed from the cluster that misses the news keeps starting elections. The others ignore it, but during the change itself it can depose the leader and stall requests for a while. A request already waiting on such a node waits until it hears or stops.
-- If messages to the leader are lost while its heartbeats still get out, the whole cluster stops serving for as long as that lasts. No other node starts an election. Check-quorum with pre-vote would fix it.
+- A node removed from the cluster that misses the news keeps asking whether it would win an election. The others ignore it. A request already waiting on such a node waits until it hears or stops.
 - A node that lost its disk must come back under a new id. Under its old id it has forgotten its votes and entries, and together with a node that was cut off all along it can overwrite committed entries. Nothing in the code checks this.
 - The crash simulator's disk is a model of what POSIX promises, with reads, writes, fsyncs and renames that can also fail. It does not model bit rot, and it replaces the network layer. On Windows, directories cannot be fsynced.
 - The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
-- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §26, which v0.1.0 does not have.
+- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §27, which v0.1.0 does not have.
 
 ## Related
 
