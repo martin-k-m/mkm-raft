@@ -25,6 +25,8 @@ go run ./cmd/demo
 
 It took **46 seconds** for clone, build and run together, with an empty Go build cache (25 December 2026, `ed39f3b`, Go 1.26.8, a Core Ultra 9 285H laptop under WSL2). Your time depends on your network and disk.
 
+Run it on an idle machine. On 25 December 2026, on the same laptop while it was heavily loaded (load about 40), the demo gave up three times: no leader after 20 s, no answer from a node in 3 s, and too few writes acknowledged in a minute. It passed once the machine was quiet.
+
 It starts three nodes as separate processes, kills the leader while clients write, restarts it, and reads every acknowledged write back from it. Look for these lines (from that run):
 
 ```
