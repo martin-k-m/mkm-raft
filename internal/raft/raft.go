@@ -296,6 +296,7 @@ func (n *Node) Tick() {
 			n.elapsed = 0
 			clear(n.snapSent) // a snapshot may have been lost: send it again
 			n.broadcastAppend()
+			n.heartbeatDuringSnapshot()
 			n.resendReadRound()
 		}
 		n.tickTransfer()
@@ -738,6 +739,19 @@ func (n *Node) broadcastAppend() {
 			continue
 		}
 		n.sendAppend(id)
+	}
+}
+
+// heartbeatDuringSnapshot keeps a follower quiet while a snapshot is on its way.
+// A large one takes longer than an election timeout, and a follower that hears
+// nothing meanwhile starts an election. That makes the term of the snapshot an
+// old one, so it is refused on arrival, and the next one goes the same way. The
+// message claims nothing: every log agrees at index 0.
+func (n *Node) heartbeatDuringSnapshot() {
+	for _, id := range n.config.Replicas() {
+		if n.snapSent[id] != 0 {
+			n.send(Message{Type: MsgApp, To: id, Term: n.term})
+		}
 	}
 }
 

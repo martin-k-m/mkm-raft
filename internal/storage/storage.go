@@ -95,11 +95,25 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 		return 0, 0, nil, fmt.Errorf("storage: stat: %w", err)
 	}
 
+	// Every record is written back over itself before anyone relies on it. What is
+	// read here may never have reached the disk: a process that dies leaves its
+	// writes with the operating system. Syncing alone would not settle it, because
+	// after a failed fsync Linux treats the bytes as written, and reports the next
+	// fsync as fine. Writing them again makes it write them again. The bytes are the
+	// same, so being cut off in the middle changes nothing, and it takes no room and
+	// no rename, unlike a new file.
+	if _, err := s.f.Seek(0, 0); err != nil {
+		return 0, 0, nil, fmt.Errorf("storage: seek to the start of the log: %w", err)
+	}
+	var good []byte // whole records, not written back yet
+
 	var pos int64
 	for pos+8 <= size {
 		header := make([]byte, 8)
+		// Everything below size is there, so an error is the disk failing and not
+		// the end of the log. Stopping here as if it were would drop the rest.
 		if _, err := s.f.ReadAt(header, pos); err != nil {
-			break
+			return 0, 0, nil, fmt.Errorf("storage: read log at offset %d: %w", pos, err)
 		}
 		payloadLen := int64(binary.BigEndian.Uint32(header[0:4]))
 		wantCRC := binary.BigEndian.Uint32(header[4:8])
@@ -109,7 +123,7 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 
 		payload := make([]byte, payloadLen)
 		if _, err := s.f.ReadAt(payload, pos+8); err != nil {
-			break
+			return 0, 0, nil, fmt.Errorf("storage: read log at offset %d: %w", pos+8, err)
 		}
 		if crc32.ChecksumIEEE(payload) != wantCRC {
 			break // corrupt tail
@@ -135,24 +149,34 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 			entries = entries[:cut]
 		}
 		pos += 8 + payloadLen
+		good = append(append(good, header...), payload...)
+		if len(good) >= 1<<20 {
+			if err := s.flushRewrite(&good); err != nil {
+				return 0, 0, nil, err
+			}
+		}
 	}
 
+	if err := s.flushRewrite(&good); err != nil {
+		return 0, 0, nil, err
+	}
 	if pos < size {
 		if err := s.f.Truncate(pos); err != nil {
 			return 0, 0, nil, fmt.Errorf("storage: truncate torn tail: %w", err)
 		}
 	}
-	if _, err := s.f.Seek(pos, 0); err != nil {
-		return 0, 0, nil, fmt.Errorf("storage: seek past recovered log: %w", err)
-	}
-	// What was just read may have been written and never fsynced: a process
-	// that dies leaves its writes with the operating system, so they read back
-	// but a power cut can still take them. The caller will ack entries and
-	// stand by votes on the strength of this return, so make it durable first.
 	if err := s.f.Sync(); err != nil {
 		return 0, 0, nil, fmt.Errorf("storage: fsync recovered log: %w", err)
 	}
 	return term, vote, entries, nil
+}
+
+func (s *Storage) flushRewrite(b *[]byte) error {
+	if _, err := s.f.Write(*b); err != nil {
+		return fmt.Errorf("storage: rewrite recovered log: %w", err)
+	}
+	*b = (*b)[:0]
+	return nil
 }
 
 // SaveState durably persists the current term and the vote cast in it. Must

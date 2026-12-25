@@ -184,6 +184,7 @@ The design and the choices with a real alternative are in [docs/DESIGN.md](docs/
 | Soak: 3 and 5 nodes, random partitions, lossy network, nodes stopped and restarted (no power cuts) | 200 schedules, 48,139 operations, 0 violations | Nightly. Figures from a run started by hand on 24 December 2026 |
 | A node stopped and restarted while a membership change is in flight | 40 schedules, 6,400 operations, 0 violations | Nightly. Figures from a run started by hand on 24 December 2026 |
 | [Crash simulator](#snapshots-and-power-cuts): power cuts and process crashes between disk operations | 20,000 schedules, 366,951 power cuts, 157,291 process crashes, 0 violations. A run of 200,000 also had 0 | Every pull request and push to main; 200,000 nightly |
+| The same with failing disk operations, and with seven machines | 180,000 schedules, 0 violations. Run by hand on 24 December 2026 | 20,000 of each kind on every pull request and push to main |
 | Torn log | The log is cut at every byte offset. Recovery always gives a clean prefix | Every pull request and push to main |
 | Dashboard | 24 Go tests (with Postgres) and 16 web tests pass | Every pull request and push to main |
 
@@ -228,7 +229,7 @@ With compaction on, a node writes its key-value map to a snapshot every N applie
 
 ![Disk use and restart load time with and without compaction](docs/img/compaction.svg)
 
-After 50,500 writes of 256 bytes over 200 keys, one node held 14.9 MB without compaction and 124 KB with a snapshot every 1,000 entries. Loading it back from disk took 42 ms against 0.2 ms. The compacted size depends on how far past the last snapshot the run stops: across the four points in the figure it was between 75 KB and 300 KB. This is one node on Linux (WSL2), measured on 23 December 2026, and load time only, without the election that follows a restart. `python3 bench/compaction.py` measures again.
+After 50,500 writes of 256 bytes over 200 keys, one node held 14.9 MB without compaction and 237 KB with a snapshot every 1,000 entries. Loading it back from disk took 46 ms against 0.8 ms. That includes writing the log back over itself, which every start does. The compacted size depends on how far past the last snapshot the run stops: across the four points in the figure it was between 94 KB and 237 KB. This is one node on Linux (WSL2), measured on 24 December 2026, and load time only, without the election that follows a restart. `python3 bench/compaction.py` measures again.
 
 Both steps delete history, so they are tested with a simulator that runs the real server, storage and Raft code on a fake clock, network and disk. It loses power between disk operations, including at each of the ten steps of installing a snapshot. Building it turned up six bugs that the earlier tests had passed, among them a leader counting a follower that did not hold the entry ([docs/BUGS.md](docs/BUGS.md) §9 to §14). [EXPLAIN.md](EXPLAIN.md) says how it works. The simulator and these fixes were built with Claude Code.
 
@@ -289,9 +290,12 @@ Found by a test pass on 24 December 2026. Each is still on `main`. All were repr
 - Log compaction is off by default. Without `-snapshot-threshold`, the log grows without bound and a restart replays all of it.
 - A snapshot travels to a follower in one message.
 - A node removed from the cluster that misses the news keeps starting elections. The others ignore it, but during the change itself it can depose the leader and stall requests for a while. A request already waiting on such a node waits until it hears or stops.
-- The crash simulator's disk is a model of what POSIX promises. It does not model a failing `fsync`, a full disk or bit rot, and it replaces the network layer. On Windows, directories cannot be fsynced.
+- With log compaction off, which is the default, a node that is far behind is sent all the missing entries in one message. If that takes longer than an election timeout (1 to 2 seconds by default), the node never catches up, and the elections it starts keep interrupting the cluster.
+- If messages to the leader are lost while its heartbeats still get out, the whole cluster stops serving for as long as that lasts. No other node starts an election. Check-quorum with pre-vote would fix it.
+- A node that lost its disk must come back under a new id. Under its old id it has forgotten its votes and entries, and together with a node that was cut off all along it can overwrite committed entries. Nothing in the code checks this.
+- The crash simulator's disk is a model of what POSIX promises, with reads, writes, fsyncs and renames that can also fail. It does not model bit rot, and it replaces the network layer. On Windows, directories cannot be fsynced.
 - The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
-- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §21, which v0.1.0 does not have.
+- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §25, which v0.1.0 does not have.
 
 ## Related
 

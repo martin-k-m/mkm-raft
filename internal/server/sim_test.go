@@ -167,6 +167,9 @@ type sim struct {
 	clock     int64 // orders client calls and returns
 	healing   bool
 
+	diskErrors bool // disk operations also fail, not only stop
+	wide       bool // seven machines, from one to six voting, and larger batches
+
 	badCommands bool // the test puts unreadable commands in the log on purpose
 
 	calls   []*simCall
@@ -198,7 +201,9 @@ func (w *sim) note(format string, args ...any) {
 	w.trace = h.Sum64()
 }
 
-func newSim(seed int64) *sim {
+func newSim(seed int64) *sim { return newSimWith(seed, func(*sim) {}) }
+
+func newSimWith(seed int64, setup func(*sim)) *sim {
 	rng := rand.New(rand.NewSource(seed))
 	w := &sim{
 		seed: seed, rng: rng,
@@ -215,6 +220,11 @@ func newSim(seed int64) *sim {
 		w.ids, w.voters = []uint64{1, 2, 3, 4, 5}, []uint64{1, 2, 3, 4, 5}
 	default: // five machines, three voting, and the voter set changes
 		w.ids, w.voters = []uint64{1, 2, 3, 4, 5}, []uint64{1, 2, 3}
+	}
+	setup(w)
+	if w.wide {
+		w.ids = []uint64{1, 2, 3, 4, 5, 6, 7}
+		w.voters = w.ids[:[]int{1, 2, 4, 6}[seed%4]]
 	}
 	for _, id := range w.ids {
 		w.nodes[id] = &simNode{id: id, disk: newSimDisk(rng)}
@@ -237,6 +247,10 @@ func (w *sim) start(n *simNode) {
 		ElectionTick: simElectionTick, HeartbeatTick: simHeartbeatTick,
 		SnapshotThreshold: w.threshold, fs: n.disk,
 	})
+	if err != nil && n.disk.failed {
+		w.crash(n) // the disk said no; it may work next time
+		return
+	}
 	if err != nil {
 		w.fail("node %d could not restart from its own disk: %v", n.id, err)
 		n.upAt = 1 << 30
@@ -266,7 +280,7 @@ func (w *sim) recoverCut(n *simNode, installing, recovering bool) {
 	if r == nil {
 		return
 	}
-	if _, ok := r.(powerCut); !ok {
+	if _, ok := r.(powerCut); !ok && !n.disk.failed {
 		w.fail("node %d panicked: %v", n.id, r)
 	}
 	w.note("cut %d %s", n.id, n.disk.cutDuring)
@@ -284,6 +298,7 @@ func (w *sim) recoverCut(n *simNode, installing, recovering bool) {
 // only the process dies, and the node reads back writes that no fsync covers.
 func (w *sim) crash(n *simNode) {
 	n.srv, n.pending = nil, nil
+	n.disk.failIn, n.disk.failed = -1, false
 	if !w.healing && w.rng.Float64() < w.mix.processOnly {
 		w.stats.processCrashes++
 		n.disk.processDied()
@@ -622,7 +637,7 @@ func (w *sim) faults() {
 			cut = n.id
 		}
 		w.side[cut] = 1
-		if len(w.ids) == 5 && w.rng.Intn(2) == 0 {
+		if len(w.ids) >= 5 && w.rng.Intn(2) == 0 {
 			w.side[w.ids[w.rng.Intn(len(w.ids))]] = 1
 		}
 		w.note("partition %v", w.side)
@@ -645,6 +660,10 @@ func (w *sim) faults() {
 		n.disk.fuse = w.rng.Intn(6)
 	case r < 0.060: // power cut inside the next snapshot write or install
 		n.disk.aim = w.rng.Intn(12)
+	}
+
+	if w.diskErrors && w.rng.Float64() < 0.03 {
+		n.disk.failIn = w.rng.Intn(10)
 	}
 
 	if w.rng.Float64() < w.mix.transfer {
@@ -703,7 +722,11 @@ func (w *sim) noise() {
 		}
 		resp := make(chan proposeResult, 1)
 		data := fsm.EncodePut([]byte("noise"), []byte(fmt.Sprintf("%d", w.tick)))
-		w.run(n, false, func(s *Server) { s.propose([]proposeReq{{data: data, resp: resp}}, n.pending) })
+		batch := []proposeReq{{data: data, resp: resp}}
+		for w.wide && w.rng.Intn(2) == 0 {
+			batch = append(batch, proposeReq{data: data, resp: make(chan proposeResult, 1)})
+		}
+		w.run(n, false, func(s *Server) { s.propose(batch, n.pending) })
 	}
 }
 
@@ -719,6 +742,9 @@ func (w *sim) step() {
 		if n.srv == nil && w.tick >= n.upAt {
 			if !w.healing && w.rng.Float64() < 0.15 {
 				n.disk.fuse = w.rng.Intn(5) // power cut during recovery
+			}
+			if !w.healing && w.diskErrors && w.rng.Float64() < 0.25 {
+				n.disk.failIn = w.rng.Intn(30)
 			}
 			w.start(n)
 		}
@@ -773,7 +799,7 @@ func (w *sim) drain() *simNode {
 	w.healing = true
 	clear(w.side)
 	for _, n := range w.up() {
-		n.disk.fuse, n.disk.aim = -1, -1
+		n.disk.fuse, n.disk.aim, n.disk.failIn = -1, -1, -1
 	}
 	for _, id := range w.ids {
 		if n := w.nodes[id]; n.srv == nil {
@@ -902,8 +928,10 @@ func (w *sim) stuck() *simCall {
 	return nil
 }
 
-func runSim(seed int64) *sim {
-	w := newSim(seed)
+func runSim(seed int64) *sim { return runSimWith(seed, func(*sim) {}) }
+
+func runSimWith(seed int64, setup func(*sim)) *sim {
+	w := newSimWith(seed, setup)
 	w.runSchedule()
 	w.stats.ops = len(w.history)
 	for _, op := range w.history {
@@ -916,7 +944,10 @@ func runSim(seed int64) *sim {
 
 // TestSimCrashSchedules is the main run. Raise -quorum.sim.seeds for more, and
 // rerun one failure with -quorum.sim.seedbase=<seed> -quorum.sim.seeds=1.
-func TestSimCrashSchedules(t *testing.T) {
+func TestSimCrashSchedules(t *testing.T) { simSchedules(t, *simSeeds, func(*sim) {}) }
+
+func simSchedules(t *testing.T, seedCount int, setup func(*sim)) {
+	t.Helper()
 	type failure struct {
 		seed      int64
 		threshold uint64
@@ -940,7 +971,7 @@ func TestSimCrashSchedules(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for seed := range seeds {
-				w := runSim(seed)
+				w := runSimWith(seed, setup)
 				mu.Lock()
 				total.add(w.stats)
 				if len(w.violations) > 0 {
@@ -950,7 +981,7 @@ func TestSimCrashSchedules(t *testing.T) {
 			}
 		}()
 	}
-	for i := range *simSeeds {
+	for i := range seedCount {
 		seeds <- *simSeedBase + int64(i)
 	}
 	close(seeds)
@@ -966,7 +997,7 @@ func TestSimCrashSchedules(t *testing.T) {
 		kinds[strings.TrimRight(strings.SplitN(msg, ":", 2)[0], "0123456789")]++
 	}
 	failed := len(failures)
-	t.Logf("sim: seeds %d-%d, %d schedules, %d with a violation", *simSeedBase, *simSeedBase+int64(*simSeeds)-1, total.seeds, failed)
+	t.Logf("sim: seeds %d-%d, %d schedules, %d with a violation", *simSeedBase, *simSeedBase+int64(seedCount)-1, total.seeds, failed)
 	t.Logf("sim: %d client operations (%d in doubt), %d compactions, %d snapshots installed, %d membership changes, %d learners added, %d leadership transfers",
 		total.ops, total.inDoubt, total.compactions, total.installs, total.membershipChanges, total.learners, total.transfers)
 	t.Logf("sim: %d power cuts and %d process crashes, %d of them while installing a leader's snapshot, %d during recovery",
@@ -986,7 +1017,7 @@ func TestSimCrashSchedules(t *testing.T) {
 		}
 	}
 	// A run that cut no power inside a snapshot proves nothing about snapshots.
-	if *simSeeds >= 100 && (total.installs == 0 || total.crashesInInstall == 0 || total.cutDuring["snapshot write"] == 0) {
+	if seedCount >= 100 && (total.installs == 0 || total.crashesInInstall == 0 || total.cutDuring["snapshot write"] == 0) {
 		t.Errorf("the schedules never reached a snapshot install or cut power inside a snapshot write")
 	}
 }

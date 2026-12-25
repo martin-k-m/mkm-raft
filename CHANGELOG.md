@@ -27,6 +27,9 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
+- A snapshot that took longer than an election timeout never installed, and a peer
+  that stopped answering collected messages without limit. See
+  [docs/BUGS.md](docs/BUGS.md) §24 and §25.
 - With snapshots on, a write could wait for the next heartbeat while every node
   was idle. See [docs/BUGS.md](docs/BUGS.md) §20.
 - A leader repairs a long conflicting log a term at a time, not an entry at a time.
@@ -36,9 +39,10 @@ milestones are done, and they ship together as 0.1.0.
   one already in a log is skipped. See [docs/BUGS.md](docs/BUGS.md) §19.
 - A process crash between a write and its fsync, followed by a power cut, could
   lose an acknowledged entry or a granted vote, because recovery trusted what it
-  read back without syncing it. Recovery now syncs the log before returning. A
-  failed fsync is still not covered: the kernel may drop the data and report the
-  next fsync as fine. See [docs/BUGS.md](docs/BUGS.md) §18.
+  read back without syncing it. Recovery now writes the log back over
+  itself and syncs that, which also covers a failed fsync, after which the kernel may drop
+  the data and report the next fsync as fine. A read error during recovery now
+  stops the start. It used to cut the log off at that point. See [docs/BUGS.md](docs/BUGS.md) §18.
 - Six bugs in the snapshot, recovery and membership paths, found while building
   a new crash simulator: a follower could claim, and even commit, entries it had never
   checked; a power cut during a snapshot install could leave a broken log; some

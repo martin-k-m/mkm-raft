@@ -33,11 +33,11 @@ func (s *Storage) SaveSnapshot(snap *raft.Snapshot) error {
 		return fmt.Errorf("storage: create snapshot temp: %w", err)
 	}
 	if _, err := f.Write(encodeSnapshot(snap)); err != nil {
-		f.Close()
+		giveBack(f)
 		return fmt.Errorf("storage: write snapshot: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		giveBack(f)
 		return fmt.Errorf("storage: fsync snapshot: %w", err)
 	}
 	if err := f.Close(); err != nil {
@@ -47,6 +47,13 @@ func (s *Storage) SaveSnapshot(snap *raft.Snapshot) error {
 		return fmt.Errorf("storage: rename snapshot into place: %w", err)
 	}
 	return s.fs.SyncDir(filepath.Dir(s.path))
+}
+
+// giveBack closes a temporary file that could not be finished, and empties it
+// first. If the disk is full, what it holds would keep it full.
+func giveBack(f File) {
+	_ = f.Truncate(0)
+	f.Close()
 }
 
 // LoadSnapshot reads the snapshot beside the log. It returns (nil, nil) when
@@ -84,11 +91,11 @@ func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error
 		buf = append(buf, encodeEntry(e)...)
 	}
 	if _, err := f.Write(buf); err != nil {
-		f.Close()
+		giveBack(f)
 		return fmt.Errorf("storage: write compacted log: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		giveBack(f)
 		return fmt.Errorf("storage: fsync compacted log: %w", err)
 	}
 	if err := f.Close(); err != nil {

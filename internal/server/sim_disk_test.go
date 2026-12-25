@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"io/fs"
 	"maps"
@@ -36,9 +37,53 @@ type simDisk struct {
 	aim int
 	// cutDuring names the step the last power cut interrupted.
 	cutDuring string
+
+	// failIn counts disk operations, reads included, down to one that returns an
+	// error; -1 means none is due. failed says that it happened.
+	failIn int
+	failed bool
+
+	// capacity limits the bytes in all files together; 0 means there is no limit.
+	capacity int
+	// noDirSync makes a directory fsync do nothing and report success, which is
+	// what this project does on Windows.
+	noDirSync bool
 }
 
-type inode struct{ data, synced []byte }
+type inode struct {
+	data, synced []byte
+	// lost are the byte ranges a failed fsync gave up on. The process still reads
+	// them, and a later fsync reports success, but they never reach the disk.
+	// Linux does this: a page that failed to write is marked clean.
+	lost [][2]int
+}
+
+var (
+	errDisk = errors.New("input/output error")
+	errFull = errors.New("no space left on device")
+)
+
+// room is how many bytes the files may still grow by.
+func (d *simDisk) room() int {
+	used := 0
+	for _, n := range d.live {
+		used += len(n.data)
+	}
+	return d.capacity - used
+}
+
+// broken counts down to one failing operation, and says when this is it.
+func (d *simDisk) broken() bool {
+	if d.failIn < 0 {
+		return false
+	}
+	d.failIn--
+	if d.failIn >= 0 {
+		return false
+	}
+	d.failed = true
+	return true
+}
 
 type nameChange struct {
 	names []string // the names it touches
@@ -50,7 +95,7 @@ type nameChange struct {
 type powerCut struct{}
 
 func newSimDisk(rng *rand.Rand) *simDisk {
-	return &simDisk{rng: rng, live: map[string]*inode{}, durable: map[string]*inode{}, fuse: -1, aim: -1}
+	return &simDisk{rng: rng, live: map[string]*inode{}, durable: map[string]*inode{}, fuse: -1, aim: -1, failIn: -1}
 }
 
 func stepName(op, name string) string {
@@ -105,7 +150,9 @@ func (d *simDisk) reboot() {
 	// Sorted, so that what the rng does never depends on map order.
 	for _, name := range slices.Sorted(maps.Keys(d.durable)) {
 		n := d.durable[name]
-		if bytes.HasPrefix(n.data, n.synced) {
+		if len(n.lost) > 0 {
+			n.data = slices.Clone(n.synced)
+		} else if bytes.HasPrefix(n.data, n.synced) {
 			keep := len(n.synced) + d.rng.Intn(len(n.data)-len(n.synced)+1)
 			n.data = slices.Clone(n.data[:keep])
 			if grown := keep - len(n.synced); grown > 0 && d.rng.Intn(4) == 0 {
@@ -114,7 +161,7 @@ func (d *simDisk) reboot() {
 		} else if d.rng.Intn(2) == 0 {
 			n.data = append([]byte(nil), n.synced...) // an unsynced truncate undone
 		}
-		n.synced = append([]byte(nil), n.data...)
+		n.synced, n.lost = append([]byte(nil), n.data...), nil
 		d.live[name] = n
 	}
 	d.fuse, d.aim = -1, -1
@@ -129,6 +176,9 @@ func (d *simDisk) OpenFile(name string, flag int) (storage.File, error) {
 	if d.aim >= 0 && strings.HasSuffix(name, ".snap.tmp") {
 		d.fuse, d.aim = d.aim, -1
 	}
+	if d.broken() {
+		return nil, errDisk
+	}
 	n, ok := d.live[name]
 	switch {
 	case !ok && flag&os.O_CREATE == 0:
@@ -140,12 +190,15 @@ func (d *simDisk) OpenFile(name string, flag int) (storage.File, error) {
 		d.pending = append(d.pending, nameChange{[]string{name}, func(m map[string]*inode) { m[name] = n }})
 	case flag&os.O_TRUNC != 0:
 		d.step("truncate", name, nil)
-		n.data = nil
+		n.data, n.lost = nil, nil
 	}
 	return &simFile{d: d, n: n, name: name}, nil
 }
 
 func (d *simDisk) ReadFile(name string) ([]byte, error) {
+	if d.broken() {
+		return nil, errDisk
+	}
 	n, ok := d.live[name]
 	if !ok {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
@@ -155,6 +208,9 @@ func (d *simDisk) ReadFile(name string) ([]byte, error) {
 
 func (d *simDisk) Rename(oldName, newName string) error {
 	d.step("rename", oldName, nil)
+	if d.broken() {
+		return errDisk
+	}
 	n, ok := d.live[oldName]
 	if !ok {
 		return fs.ErrNotExist
@@ -167,6 +223,12 @@ func (d *simDisk) Rename(oldName, newName string) error {
 
 func (d *simDisk) SyncDir(string) error {
 	d.step("directory fsync", "", nil)
+	if d.broken() {
+		return errDisk
+	}
+	if d.noDirSync {
+		return nil
+	}
 	for _, c := range d.pending {
 		c.apply(d.durable)
 	}
@@ -186,6 +248,16 @@ func (f *simFile) put(b []byte) {
 		f.n.data = append(f.n.data, 0)
 	}
 	end := f.pos + int64(len(b))
+	// Bytes written again are dirty again, so the next fsync does write them.
+	var lost [][2]int
+	for _, r := range f.n.lost {
+		for _, part := range [][2]int{{r[0], min(r[1], int(f.pos))}, {max(r[0], int(end)), r[1]}} {
+			if part[0] < part[1] {
+				lost = append(lost, part)
+			}
+		}
+	}
+	f.n.lost = lost
 	if end < int64(len(f.n.data)) {
 		b = append(append([]byte(nil), b...), f.n.data[end:]...)
 	}
@@ -194,6 +266,19 @@ func (f *simFile) put(b []byte) {
 
 func (f *simFile) Write(b []byte) (int, error) {
 	f.d.step("write", f.name, func() { f.put(b[:f.d.rng.Intn(len(b)+1)]) })
+	if f.d.capacity > 0 {
+		if room := f.d.room() + len(f.n.data) - int(f.pos); len(b) > room {
+			f.put(b[:room])
+			f.pos += int64(room)
+			return room, errFull
+		}
+	}
+	if f.d.broken() { // part of it was written
+		b = b[:f.d.rng.Intn(len(b)+1)]
+		f.put(b)
+		f.pos += int64(len(b))
+		return len(b), errDisk
+	}
 	f.put(b)
 	f.pos += int64(len(b))
 	return len(b), nil
@@ -201,17 +286,38 @@ func (f *simFile) Write(b []byte) (int, error) {
 
 func (f *simFile) Sync() error {
 	f.d.step("fsync", f.name, nil)
+	if f.d.broken() {
+		same := 0
+		for same < len(f.n.synced) && same < len(f.n.data) && f.n.synced[same] == f.n.data[same] {
+			same++
+		}
+		f.n.lost = append(f.n.lost, [2]int{same, len(f.n.data)})
+		return errDisk
+	}
 	f.n.synced = append([]byte(nil), f.n.data...)
+	for _, r := range f.n.lost {
+		clear(f.n.synced[min(r[0], len(f.n.synced)):min(r[1], len(f.n.synced))])
+	}
 	return nil
 }
 
 func (f *simFile) Truncate(size int64) error {
 	f.d.step("truncate", f.name, nil)
+	if f.d.broken() {
+		return errDisk
+	}
 	f.n.data = f.n.data[:size:size]
+	for i, r := range f.n.lost {
+		f.n.lost[i] = [2]int{min(r[0], int(size)), min(r[1], int(size))}
+	}
+	f.n.lost = slices.DeleteFunc(f.n.lost, func(r [2]int) bool { return r[0] == r[1] })
 	return nil
 }
 
 func (f *simFile) ReadAt(b []byte, off int64) (int, error) {
+	if f.d.broken() {
+		return 0, errDisk
+	}
 	if off >= int64(len(f.n.data)) {
 		return 0, io.EOF
 	}
