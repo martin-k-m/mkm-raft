@@ -48,6 +48,9 @@ type simDisk struct {
 	// noDirSync makes a directory fsync do nothing and report success, which is
 	// what this project does on Windows.
 	noDirSync bool
+	// durableRename makes a rename durable when it returns, which is what this
+	// project asks of Windows. Creating a file is still not durable there.
+	durableRename bool
 }
 
 type inode struct {
@@ -218,6 +221,16 @@ func (d *simDisk) Rename(oldName, newName string) error {
 	delete(d.live, oldName)
 	d.live[newName] = n
 	d.pending = append(d.pending, nameChange{[]string{oldName, newName}, func(m map[string]*inode) { delete(m, oldName); m[newName] = n }})
+	if d.durableRename {
+		// Earlier changes to the same names come first. Others may still be lost.
+		d.pending = slices.DeleteFunc(d.pending, func(c nameChange) bool {
+			if !slices.Contains(c.names, oldName) && !slices.Contains(c.names, newName) {
+				return false
+			}
+			c.apply(d.durable)
+			return true
+		})
+	}
 	return nil
 }
 

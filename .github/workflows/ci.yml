@@ -51,6 +51,21 @@ jobs:
         run: go run ./cmd/demo -short
         timeout-minutes: 5
 
+  # Renames are made durable by a different call on Windows.
+  windows:
+    name: storage · Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: true
+
+      - name: Storage tests
+        run: go test ./internal/storage -v
+
   # Power cuts between disk operations, over the real server, storage and Raft
   # code. A failure names its seed; see EXPLAIN.md to rerun it.
   simulator:
