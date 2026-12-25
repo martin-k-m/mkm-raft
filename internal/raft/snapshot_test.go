@@ -37,11 +37,11 @@ func TestCompactKeepsIndexArithmeticIntact(t *testing.T) {
 	if got := l.at(4); got.Index != 4 || got.Term != 2 {
 		t.Fatalf("at(4) = %+v, want {Term:2 Index:4}", got)
 	}
-	if got := l.slice(3); len(got) != 2 || got[0].Index != 4 || got[1].Index != 5 {
+	if got := l.slice(3, defaultMaxMessage); len(got) != 2 || got[0].Index != 4 || got[1].Index != 5 {
 		t.Fatalf("slice(3) = %+v, want indices 4 and 5", got)
 	}
 	// Below the compaction point there is nothing to send.
-	if got := l.slice(1); got != nil {
+	if got := l.slice(1, defaultMaxMessage); got != nil {
 		t.Fatalf("slice(1) = %+v, want nil below the snapshot", got)
 	}
 }
@@ -184,10 +184,9 @@ func TestLeaderSendsSnapshotWhenTheFollowerIsBehindTheCompactionPoint(t *testing
 		t.Fatalf("Compact: %v", err)
 	}
 
-	// Node 3 is still at the beginning. Rejecting drives next down to 1, which
-	// is below the compaction point.
+	// Node 3 is still at the beginning, which is below the compaction point.
 	n.ReadMessages()
-	n.Step(Message{Type: MsgAppResp, From: 3, Term: n.Term(), Reject: true, Match: 0})
+	n.Tick() // a heartbeat
 
 	var snaps int
 	for _, m := range n.ReadMessages() {
@@ -197,7 +196,7 @@ func TestLeaderSendsSnapshotWhenTheFollowerIsBehindTheCompactionPoint(t *testing
 				t.Fatalf("MsgSnap carried %+v, want index %d", m.Snap, n.SnapshotIndex())
 			}
 		}
-		if m.To == 3 && m.Type == MsgApp {
+		if m.To == 3 && m.Type == MsgApp && len(m.Entries) > 0 {
 			t.Fatal("sent entries to a follower whose entries have been compacted away")
 		}
 	}

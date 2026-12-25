@@ -38,6 +38,10 @@ type Node struct {
 	// a truncated log (a follower's conflicting tail being overwritten) and a
 	// restart automatically restore the right configuration too.
 	config Configuration
+	// departing are the voters that the latest membership entry, at configIndex,
+	// removes. They stay on the leader's mailing list until it commits.
+	departing   []uint64
+	configIndex uint64
 	// base is the configuration in force below the log's first membership
 	// entry: the bootstrap configuration until something is compacted, and
 	// thereafter the configuration the snapshot recorded. Compaction is what
@@ -66,10 +70,13 @@ type Node struct {
 	// match is the highest index known replicated on that follower.
 	next  map[uint64]uint64
 	match map[uint64]uint64
-	// snapSent is the index of a snapshot sent to a follower and not yet
-	// acknowledged. Until it is, or until the next heartbeat, that follower is
-	// sent no more entries or snapshots.
-	snapSent map[uint64]uint64
+	// held is the last index of a snapshot or a large message sent to a follower
+	// and not yet acknowledged. Until it is, or until the next heartbeat, that
+	// follower is sent no more entries or snapshots.
+	held map[uint64]uint64
+	// first is where the first copy of the piece sent to a follower ends. A later
+	// copy can carry more, but an answer that reaches this far releases held.
+	first map[uint64]uint64
 
 	// Leader read state; see read.go. Rounds are numbered for the life of the
 	// process, so an answer from an earlier term never fits a later round.
@@ -94,6 +101,8 @@ type Node struct {
 	heartbeatTimeout int
 	rng              func(int) int // returns a value in [0, n); injected for determinism
 
+	maxMessage int // see Config.MaxMessage
+
 	msgs []Message // outbound queue, drained by ReadMessages
 }
 
@@ -110,7 +119,13 @@ type Config struct {
 	ElectionTick  int
 	HeartbeatTick int
 	Rand          func(int) int
+
+	// MaxMessage limits the size of the entries in one MsgApp, in bytes. A single
+	// larger entry still goes, alone. Zero means defaultMaxMessage.
+	MaxMessage int
 }
+
+const defaultMaxMessage = 1 << 20
 
 // New builds a Node in the follower state at term 0 with an empty log.
 func New(c Config) *Node {
@@ -139,11 +154,15 @@ func New(c Config) *Node {
 		votes:            map[uint64]bool{},
 		next:             map[uint64]uint64{},
 		match:            map[uint64]uint64{},
-		snapSent:         map[uint64]uint64{},
+		held:             map[uint64]uint64{},
+		first:            map[uint64]uint64{},
 		readAck:          map[uint64]uint64{},
 		baseElection:     c.ElectionTick,
 		heartbeatTimeout: c.HeartbeatTick,
 		rng:              rng,
+	}
+	if n.maxMessage = c.MaxMessage; n.maxMessage == 0 {
+		n.maxMessage = defaultMaxMessage
 	}
 	n.resetElectionTimeout()
 	return n
@@ -252,7 +271,7 @@ func (n *Node) lastConfigIndex() uint64 {
 // rather than storing it is what makes a truncated entry un-apply for free.
 // See docs/DESIGN.md §10.1 for why append and not commit.
 func (n *Node) recomputeConfig() {
-	cfg := n.base
+	cfg, index := n.base, uint64(0)
 	for i := len(n.log.entries) - 1; i >= 1; i-- {
 		e := n.log.entries[i]
 		if e.Type != EntryConfChange {
@@ -264,11 +283,15 @@ func (n *Node) recomputeConfig() {
 			// way, continuing with the wrong membership is not safe.
 			panic("raft: undecodable configuration entry in the log: " + err.Error())
 		}
-		cfg = decoded
+		cfg, index = decoded, e.Index
 		break
 	}
 	before := n.config.Replicas()
 	n.config = cfg
+	n.departing, n.configIndex = nil, index
+	if index > n.log.committed {
+		n.departing = without(n.configAt(index-1).All(), append(cfg.Replicas(), n.id))
+	}
 	// Any node that just entered the configuration needs replication state,
 	// or a leader would not know where to start sending to it. Learners
 	// included: replicating to them is the entire point of the state. A node that
@@ -278,7 +301,8 @@ func (n *Node) recomputeConfig() {
 		if _, ok := n.next[id]; !ok || !slices.Contains(before, id) {
 			n.next[id] = n.log.lastIndex() + 1
 			n.match[id] = 0
-			delete(n.snapSent, id)
+			delete(n.held, id)
+			delete(n.first, id)
 		}
 	}
 }
@@ -294,9 +318,9 @@ func (n *Node) Tick() {
 	case Leader:
 		if n.elapsed >= n.heartbeatTimeout {
 			n.elapsed = 0
-			clear(n.snapSent) // a snapshot may have been lost: send it again
+			clear(n.held) // it may have been lost: send it again
 			n.broadcastAppend()
-			n.heartbeatDuringSnapshot()
+			n.heartbeatHeld()
 			n.resendReadRound()
 		}
 		n.tickTransfer()
@@ -396,7 +420,8 @@ func (n *Node) becomeLeader() {
 	n.transferee = None
 	n.next = map[uint64]uint64{}
 	n.match = map[uint64]uint64{}
-	n.snapSent = map[uint64]uint64{}
+	n.held = map[uint64]uint64{}
+	n.first = map[uint64]uint64{}
 	n.termStart = n.log.lastIndex() + 1
 	n.readConfirmed, n.readWanted = n.readSent, false
 	n.readAck = map[uint64]uint64{}
@@ -515,7 +540,7 @@ func (n *Node) stepAppend(m Message) {
 		// Consistency check failed. Reject with a hint so the leader can back
 		// nextIndex up toward a common point quickly.
 		index, term := n.log.rejectHint(m.LogIndex)
-		n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Reject: true, Match: index, LogTerm: term})
+		n.send(Message{Type: MsgAppResp, To: m.From, Term: n.term, Reject: true, LogIndex: m.LogIndex, Match: index, LogTerm: term})
 	}
 }
 
@@ -620,20 +645,11 @@ func (n *Node) maybeLeaveJoint() {
 		Voters:   normalize(n.config.Voters),
 		Learners: without(n.config.Learners, n.config.Voters),
 	}
-	departing := n.config.Replicas() // captured before the append changes n.config
 	n.appendOwn(Entry{
 		Term: n.term, Index: n.log.lastIndex() + 1,
 		Type: EntryConfChange, Data: EncodeConfiguration(final),
 	})
 	n.broadcastAppend()
-	// Tell the departing nodes too, as a courtesy: one that hears stops
-	// campaigning. Nothing requires it, and an unreachable one never hears,
-	// which is why Step's ignore-its-vote rule has to exist regardless.
-	for _, id := range departing {
-		if id != n.id && !final.IsVoter(id) {
-			n.sendAppend(id)
-		}
-	}
 }
 
 // tellRemoved sends one more AppendEntries to the nodes a configuration entry
@@ -671,21 +687,39 @@ func (n *Node) stepAppendResp(m Message) {
 		return
 	}
 	if m.Reject {
-		if m.Match < n.match[m.From] {
+		// The rejection names the index it is about, unless it comes from a node
+		// running an older version.
+		if n.next[m.From] == 0 {
+			n.next[m.From] = n.log.lastIndex() + 1 // see sendAppend
+		}
+		asked, match := n.next[m.From]-1, n.match[m.From]
+		refused := m.LogIndex
+		if refused == 0 {
+			refused = asked
+		}
+		if refused <= match {
 			// It has confirmed more than this since, so the rejection is an old
 			// one arriving late. (A voter whose disk was wiped looks the same. It
 			// has to leave the cluster and join again.)
 			return
 		}
-		// Back up and retry from the follower's hint; see rejectHint.
+		if refused != asked {
+			// Something else has been sent since. Every write repeats a question
+			// that has no answer yet, and answering each refusal would send the
+			// same entries as often.
+			return
+		}
+		// Back up and retry from the follower's hint; see rejectHint. The hint can
+		// be below what the follower has confirmed: after a restart it no longer
+		// knows how much of its log is committed.
 		next := m.Match + 1
 		if m.LogTerm != 0 {
 			next = max(next, n.log.lastOfTerm(m.LogTerm)+1)
 		}
-		if next < n.next[m.From] {
-			n.next[m.From] = next
-		} else if n.next[m.From] > 1 {
-			n.next[m.From]--
+		n.next[m.From] = max(match+1, min(next, refused))
+		if n.next[m.From] > n.log.offset() {
+			delete(n.held, m.From) // entries were refused, so others have to go
+			delete(n.first, m.From)
 		}
 		n.sendAppend(m.From)
 		return
@@ -696,12 +730,18 @@ func (n *Node) stepAppendResp(m Message) {
 	// a leader that had compacted since then sent a snapshot in place of entries
 	// the follower was waiting for. See docs/BUGS.md §20.
 	n.match[m.From] = max(n.match[m.From], m.Match)
-	n.next[m.From] = n.match[m.From] + 1
+	// Never backwards: the answer to a plain heartbeat confirms nothing new, and
+	// only a rejection says that next was too high.
+	n.next[m.From] = max(n.next[m.From], n.match[m.From]+1)
 	n.maybeCommit()
-	// Entries appended while a snapshot was on its way were held back. This is
-	// the only thing that sends them before the next heartbeat.
-	if at := n.snapSent[m.From]; n.role == Leader && at != 0 && m.Match >= at {
-		delete(n.snapSent, m.From)
+	// Entries after a snapshot or a large message were held back. This is
+	// the only thing that sends them before the next heartbeat. An answer that
+	// covers less than what was last sent still counts if it reaches the end of
+	// the first copy: the piece was sent twice, with more in it the second time,
+	// and the transport drops a second copy while the first is on its way. An
+	// answer to something sent earlier does not, however new what it confirms.
+	if n.role == Leader && n.held[m.From] != 0 && m.Match >= n.first[m.From] {
+		delete(n.held, m.From)
 		n.sendAppend(m.From)
 	}
 	if m.From == n.transferee {
@@ -730,11 +770,24 @@ func (n *Node) maybeCommit() {
 	}
 }
 
+// audience is every node the leader sends to: the replicas, and until their
+// removal commits the voters being removed. Those may still campaign (see
+// mayCampaign), and they do if they hear nothing. Two of them with different long
+// logs can then take turns leading, each undoing what the other had sent of its
+// log. They count toward no quorum of the new configuration, and one that cannot
+// be reached is why Step ignores the votes it asks for.
+func (n *Node) audience() []uint64 {
+	if n.configIndex > n.log.committed {
+		return append(n.config.Replicas(), n.departing...)
+	}
+	return n.config.Replicas()
+}
+
 func (n *Node) broadcastAppend() {
-	// Replicas, not All: a learner is caught up by exactly the same
+	// Learners too: a learner is caught up by exactly the same
 	// AppendEntries stream as a voter. What differs is that its acknowledgement
 	// is never counted, which is maybeCommit's job, not this one's.
-	for _, id := range n.config.Replicas() {
+	for _, id := range n.audience() {
 		if id == n.id {
 			continue
 		}
@@ -742,14 +795,14 @@ func (n *Node) broadcastAppend() {
 	}
 }
 
-// heartbeatDuringSnapshot keeps a follower quiet while a snapshot is on its way.
-// A large one takes longer than an election timeout, and a follower that hears
-// nothing meanwhile starts an election. That makes the term of the snapshot an
-// old one, so it is refused on arrival, and the next one goes the same way. The
+// heartbeatHeld keeps a follower quiet while a snapshot or a large message is on
+// its way. That can take longer than an election timeout, and a follower that
+// hears nothing meanwhile starts an election. What it was being sent then has an
+// old term, so it is refused on arrival, and the next one goes the same way. The
 // message claims nothing: every log agrees at index 0.
-func (n *Node) heartbeatDuringSnapshot() {
-	for _, id := range n.config.Replicas() {
-		if n.snapSent[id] != 0 {
+func (n *Node) heartbeatHeld() {
+	for _, id := range n.audience() {
+		if n.held[id] != 0 {
 			n.send(Message{Type: MsgApp, To: id, Term: n.term})
 		}
 	}
@@ -763,26 +816,40 @@ func (n *Node) sendAppend(to uint64) {
 	if n.next[to] == 0 {
 		n.next[to] = n.log.lastIndex() + 1
 	}
-	if n.snapSent[to] != 0 {
+	if n.held[to] != 0 {
 		return // stepAppendResp continues from here, or Tick tries again
 	}
 	prev := n.next[to] - 1
 	// The entries this follower needs start below the compaction point, so they
 	// no longer exist to send. A snapshot is the only way it can catch up.
 	if prev < n.log.offset() && n.snap != nil {
-		n.snapSent[to] = n.snap.Index
+		n.hold(to, prev, n.snap.Index)
 		n.send(Message{Type: MsgSnap, To: to, Term: n.term, Snap: n.snap})
 		return
 	}
-	n.send(Message{
+	m := Message{
 		Type:     MsgApp,
 		To:       to,
 		Term:     n.term,
 		LogIndex: prev,
 		LogTerm:  n.log.term(prev),
-		Entries:  n.log.slice(prev),
+		Entries:  n.log.slice(prev, n.maxMessage),
 		Commit:   n.log.committed,
-	})
+	}
+	last := prev + uint64(len(m.Entries))
+	if last < n.log.lastIndex() || m.Bulk() {
+		n.hold(to, prev, last)
+	}
+	n.send(m)
+}
+
+// hold records that a piece following prev and ending at last is on its way. It
+// is the same piece as before if the first copy ends between the two.
+func (n *Node) hold(to, prev, last uint64) {
+	n.held[to] = last
+	if end := n.first[to]; end <= prev || end > last {
+		n.first[to] = last
+	}
 }
 
 func (n *Node) send(m Message) {

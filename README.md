@@ -8,7 +8,7 @@ The project used to be named quorum. The command, the Go module and the dashboar
 
 **Measured:** 200 randomized schedules over real sockets, with partitions, a lossy network and node restarts, 0 violations (nightly soak, 24 December 2026). That soak stops nodes cleanly and never cuts power. A separate crash simulator does, on a simulated disk and network: 20,000 schedules, 366,951 power cuts and 157,291 process crashes, 0 violations (CI, 24 December 2026). [All results](#how-it-was-tested).
 
-**Known bugs:** a follower far behind may never catch up, and a leader that stops receiving can stall the cluster. See [open bugs](#open-bugs).
+**Known bugs:** a leader that stops receiving can stall the cluster. See [open bugs](#open-bugs).
 
 <img src="docs/img/dashboard.png" width="640" alt="The cluster dashboard: node 3 is stopped, node 2 leads term 2, and a write has committed on the two remaining nodes">
 
@@ -269,7 +269,6 @@ Found by test passes and reviews on 24 December 2026. Each is on `main`. They we
 
 | Bug | State |
 |---|---|
-| With compaction off (the default), a follower far behind gets the whole log in one message and may never catch up over a slow link | Fix in [PR 26](https://github.com/martin-k-m/mkm-raft/pull/26), not merged |
 | If messages to the leader are lost while its heartbeats arrive, the cluster stops and elects no new leader | Fix in [PR 28](https://github.com/martin-k-m/mkm-raft/pull/28) (check-quorum and pre-vote), not merged |
 | A node that rejoins with an empty disk under its old id can overwrite committed entries | Use a new id. The code cannot check this |
 | Recovery rewrites the log in place. A drive that destroys a sector when power fails mid-write can lose acknowledged entries | Open. Shown on a model of such a drive |
@@ -285,14 +284,14 @@ Found by test passes and reviews on 24 December 2026. Each is on `main`. They we
 - The command line does not follow the leader hint. You retry.
 - No pre-vote and no check-quorum. A cut-off leader keeps calling itself leader, though its writes do not commit.
 - Log compaction is off by default. Without `-snapshot-threshold`, the log grows without bound and a restart replays all of it.
-- A snapshot travels to a follower in one message.
+- A snapshot travels to a follower in one message. Log entries travel in pieces of at most 1 MB, one at a time.
+- The election timeout has to be several times the slowest disk sync, since a vote takes a few of them. With timeouts of 100 to 200 ms and syncs slowed to 60 ms, a test cluster kept holding elections. The default is 1 to 2 seconds.
 - A node removed from the cluster that misses the news keeps starting elections. The others ignore it, but during the change itself it can depose the leader and stall requests for a while. A request already waiting on such a node waits until it hears or stops.
-- With log compaction off, which is the default, a node that is far behind is sent all the missing entries in one message. If that takes longer than an election timeout (1 to 2 seconds by default), the node never catches up, and the elections it starts keep interrupting the cluster.
 - If messages to the leader are lost while its heartbeats still get out, the whole cluster stops serving for as long as that lasts. No other node starts an election. Check-quorum with pre-vote would fix it.
 - A node that lost its disk must come back under a new id. Under its old id it has forgotten its votes and entries, and together with a node that was cut off all along it can overwrite committed entries. Nothing in the code checks this.
 - The crash simulator's disk is a model of what POSIX promises, with reads, writes, fsyncs and renames that can also fail. It does not model bit rot, and it replaces the network layer. On Windows, directories cannot be fsynced.
 - The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
-- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §25, which v0.1.0 does not have.
+- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §26, which v0.1.0 does not have.
 
 ## Related
 

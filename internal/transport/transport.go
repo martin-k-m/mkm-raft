@@ -51,11 +51,19 @@ type Sender struct {
 	dropRate float64
 }
 
-// linkKey: a snapshot gets a connection of its own, because a large one would
-// otherwise hold up every heartbeat behind it.
+// linkKey: large messages get a connection of their own, because they would
+// otherwise hold up every heartbeat behind them.
 type linkKey struct {
-	to       uint64
-	snapshot bool
+	to   uint64
+	bulk bool
+}
+
+// cargo is what a large message carries. The leader sends one again on every
+// heartbeat until it is acknowledged, and a copy of one still on its way is of no
+// use. Snapshots are all alike here: a newer one can wait.
+type cargo struct {
+	kind        raft.MsgType
+	term, start uint64
 }
 
 type link struct {
@@ -64,13 +72,14 @@ type link struct {
 	// unanswered counts the messages sent and not yet acknowledged. A peer that
 	// is paused or cut off answers none of them, and each holds its entries.
 	unanswered int
+	onItsWay   map[cargo]bool // large messages among them
 }
 
 const (
 	maxUnanswered = 256
 	dialTimeout   = 5 * time.Second
 	// answerTimeout is for a connection that has gone silent. A peer answers as
-	// soon as the message is queued there. It does not apply to snapshots, which
+	// soon as the message is queued there. It does not apply to large messages, which
 	// may take long just to send.
 	answerTimeout = 10 * time.Second
 )
@@ -112,8 +121,8 @@ func (s *Sender) Block(id uint64) {
 
 // hangUp closes the connections to id. The caller holds s.mu.
 func (s *Sender) hangUp(id uint64) {
-	for _, snapshot := range []bool{false, true} {
-		if l := s.links[linkKey{id, snapshot}]; l != nil && l.c != nil {
+	for _, bulk := range []bool{false, true} {
+		if l := s.links[linkKey{id, bulk}]; l != nil && l.c != nil {
 			l.c.Close()
 			l.c = nil
 		}
@@ -140,11 +149,8 @@ func (s *Sender) UnblockAll() {
 // that a sent message may be lost, delayed, or arrive after its retry. A message
 // to a peer that already has too many unanswered is dropped.
 func (s *Sender) Send(msg raft.Message) {
-	key := linkKey{msg.To, msg.Type == raft.MsgSnap}
-	limit := maxUnanswered
-	if key.snapshot {
-		limit = 1 // the leader repeats it on every heartbeat
-	}
+	key := linkKey{msg.To, msg.Bulk()}
+	load := cargo{msg.Type, msg.Term, msg.LogIndex}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -154,17 +160,23 @@ func (s *Sender) Send(msg raft.Message) {
 	}
 	l := s.links[key]
 	if l == nil {
-		l = &link{}
+		l = &link{onItsWay: map[cargo]bool{}}
 		s.links[key] = l
 	}
-	if l.unanswered >= limit {
+	if l.unanswered >= maxUnanswered || key.bulk && l.onItsWay[load] {
 		return
 	}
 	l.unanswered++
+	if key.bulk {
+		l.onItsWay[load] = true
+	}
 	go func() {
 		s.deliver(l, addr, msg)
 		s.mu.Lock()
 		l.unanswered--
+		if key.bulk {
+			delete(l.onItsWay, load)
+		}
 		s.mu.Unlock()
 	}()
 }
@@ -174,7 +186,7 @@ func (s *Sender) deliver(l *link, addr string, msg raft.Message) {
 	if c == nil {
 		return
 	}
-	if msg.Type != raft.MsgSnap {
+	if !msg.Bulk() {
 		silent := time.AfterFunc(answerTimeout, func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()

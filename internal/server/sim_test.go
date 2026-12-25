@@ -168,6 +168,7 @@ type sim struct {
 	healing   bool
 
 	diskErrors bool // disk operations also fail, not only stop
+	maxMessage int  // Config.maxMessage
 	wide       bool // seven machines, from one to six voting, and larger batches
 
 	badCommands bool // the test puts unreadable commands in the log on purpose
@@ -245,7 +246,7 @@ func (w *sim) start(n *simNode) {
 	srv, err := New(Config{
 		ID: n.id, Peers: w.voters, Addrs: addrs, DataDir: "/data",
 		ElectionTick: simElectionTick, HeartbeatTick: simHeartbeatTick,
-		SnapshotThreshold: w.threshold, fs: n.disk,
+		SnapshotThreshold: w.threshold, fs: n.disk, maxMessage: w.maxMessage,
 	})
 	if err != nil && n.disk.failed {
 		w.crash(n) // the disk said no; it may work next time

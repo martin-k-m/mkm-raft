@@ -27,6 +27,8 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
+- With compaction off, a node far behind on a slow link never caught up and kept
+  interrupting the cluster. See [docs/BUGS.md](docs/BUGS.md) §26.
 - A snapshot that took longer than an election timeout never installed, and a peer
   that stopped answering collected messages without limit. See
   [docs/BUGS.md](docs/BUGS.md) §24 and §25.
