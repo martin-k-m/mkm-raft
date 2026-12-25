@@ -919,6 +919,37 @@ which checks on Windows that the flag is passed.
 has only what NTFS gives it. The promise itself was not tested: no real machine lost
 power, and a drive that lies about its cache can break it.
 
+## 29. A node removed while it was cut off never learned of it
+
+The leader tells a removed node once that its removal committed. If that message was
+lost, nothing was sent again, and the others ignore what the node asks. It kept asking
+for votes for ever, and a request that was waiting on it was never answered. A removed
+node that restarted was in the same state, because the commit index is not on disk. No
+data was at risk, and the cluster was not disturbed.
+
+The README listed this as a limit. The crash simulator allowed it: it does not count a
+request that waits on a removed node that was never told. With that exception taken out,
+6 of 20,000 schedules had one before the fix, and 0 after.
+
+**Fix:** when a node that is no longer a member asks the leader for a pre-vote, the leader
+sends it an ordinary append, or a snapshot if the log was compacted. It gets no vote, and
+its answers count toward no majority. The leader stays silent while a membership change is
+in flight, and toward a node in a newer term. That node would refuse the append, and the
+refusal would depose the leader. Pinned by `internal/raft/removed_test.go` and
+`internal/server/abandoned_test.go`.
+
+**Not covered:** a node that cannot reach the leader, or does not know it because it was
+added later; one in a newer term than the leader; one from before pre-vote; and one
+that was still a learner in the last configuration it heard of, which never asks. A
+node whose last configuration lists the current leader as a learner never asks it
+either. A removed node that was wiped and restarted under its old id is not told,
+which the README already forbids.
+
+Two side effects. The leader answers any node that is not a member, so a new node
+started with itself in `-voters` can receive the log before it is added. Adding it
+afterwards works. A removed node can also stop on the joint entry of a later change,
+and `Status` then keeps showing a joint configuration.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability

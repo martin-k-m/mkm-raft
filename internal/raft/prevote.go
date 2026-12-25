@@ -1,5 +1,7 @@
 package raft
 
+import "slices"
+
 // Pre-vote and check-quorum (Raft dissertation §9.6 and §6.2). Neither is needed
 // for safety. They decide who gets to disturb the cluster, and they only work as
 // a pair; see docs/DECISIONS.md §10.
@@ -50,6 +52,19 @@ func (n *Node) stepPreVote(m Message) {
 	}
 	// With our own term, so that a node that is behind catches up and can win later.
 	n.send(Message{Type: MsgPreVoteResp, To: m.From, Term: n.term, Reject: true})
+}
+
+// tellAgain answers a pre-vote from a node that is no longer a member with what it
+// is missing. It would not ask if it knew that it was removed, and tellRemoved says
+// so only once. The append is an ordinary one, and what the node answers counts
+// toward nothing. It is sent only when the change has committed, and not to a node
+// in a newer term: that one would refuse it, and the refusal deposes the leader.
+func (n *Node) tellAgain(m Message) {
+	if m.Type != MsgPreVote || n.role != Leader || m.Term > n.term+1 ||
+		n.ConfChangeInFlight() || slices.Contains(n.config.Replicas(), m.From) {
+		return
+	}
+	n.sendAppend(m.From)
 }
 
 func (n *Node) stepPreVoteResp(m Message) {
