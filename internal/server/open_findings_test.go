@@ -90,26 +90,3 @@ func TestReusedIDWithAnEmptyDisk(t *testing.T) {
 		t.Fatal(w.violations)
 	}
 }
-
-// Nothing reaches the leader, but its heartbeats still go out. The followers
-// never start an election, so the whole cluster stops for as long as this lasts.
-// The answer is check-quorum together with pre-vote, which this does not have.
-func TestOneWayLinkIntoTheLeader(t *testing.T) {
-	skipUnlessOpen(t)
-	w := scripted()
-	l := w.runUntilLeader(t, 0)
-	for _, n := range w.up() {
-		n.srv.send = func(m raft.Message) {
-			if m.To != l.id {
-				w.send(m)
-			}
-		}
-	}
-	before := l.srv.lastApplied
-	w.write(l, "x")
-	w.steps(5000)
-	t.Logf("after 5000 ticks: leader %d term %d, applied %d -> %d", w.leader().id, w.leader().srv.node.Term(), before, w.leader().srv.lastApplied)
-	if w.leader().srv.lastApplied == before {
-		t.Fatal("no write can commit, and no other leader is elected")
-	}
-}

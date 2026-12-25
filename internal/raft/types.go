@@ -26,6 +26,9 @@ const (
 	Candidate
 	// Leader is the single node for the term that accepts proposals and replicates.
 	Leader
+	// PreCandidate is a node that has timed out and is asking whether it would win
+	// an election, before it starts one. See prevote.go.
+	PreCandidate
 )
 
 func (r Role) String() string {
@@ -36,6 +39,8 @@ func (r Role) String() string {
 		return "candidate"
 	case Leader:
 		return "leader"
+	case PreCandidate:
+		return "pre-candidate"
 	default:
 		return "unknown"
 	}
@@ -114,6 +119,13 @@ const (
 	MsgRead
 	// MsgReadResp answers a MsgRead.
 	MsgReadResp
+	// MsgPreVote asks a voter whether it would vote for the sender. Its Term is
+	// the one the sender would campaign in, which it has not moved to. See
+	// prevote.go.
+	MsgPreVote
+	// MsgPreVoteResp answers a MsgPreVote: with that term if the answer is yes,
+	// and with the voter's own term if it is no.
+	MsgPreVoteResp
 )
 
 func (t MsgType) String() string {
@@ -138,6 +150,10 @@ func (t MsgType) String() string {
 		return "Read"
 	case MsgReadResp:
 		return "ReadResp"
+	case MsgPreVote:
+		return "PreVote"
+	case MsgPreVoteResp:
+		return "PreVoteResp"
 	default:
 		return "Unknown"
 	}
@@ -154,7 +170,8 @@ type Message struct {
 
 	// Vote / App consistency fields. For MsgVote these describe the candidate's
 	// log; for MsgApp they describe the entry preceding Entries. A rejecting
-	// MsgAppResp puts the term of its own conflicting entry in LogTerm.
+	// MsgAppResp repeats the LogIndex it refuses, and puts the term of its own
+	// conflicting entry in LogTerm.
 	LogIndex uint64
 	LogTerm  uint64
 
@@ -171,6 +188,20 @@ type Message struct {
 	Snap *Snapshot // MsgSnap only
 
 	Read uint64 // MsgRead / MsgReadResp only: which round of asking this is
+}
+
+// bulkBytes is how much data makes a message large. See Bulk.
+const bulkBytes = 64 << 10
+
+// Bulk reports whether m is large enough to hold up other messages behind it. The
+// leader has one such message on its way to a follower at a time, and the
+// transport gives them a connection of their own.
+func (m Message) Bulk() bool {
+	size := 0
+	for _, e := range m.Entries {
+		size += len(e.Data)
+	}
+	return m.Type == MsgSnap || size > bulkBytes
 }
 
 // Snapshot is a state machine's contents as of Index, plus everything a

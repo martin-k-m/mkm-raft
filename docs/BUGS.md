@@ -792,7 +792,7 @@ so three wrong entries at the end of a long term cost the whole term, or a snaps
 Review caught that. It also caught that a late rejection could move a follower back
 below what it had confirmed; it is now ignored. A voter whose disk was wiped has to
 leave the cluster and join again under a new id. Pinned by `internal/raft/repair_test.go`.
-There is still no pre-vote, so elections can still be started for nothing.
+§27 later stopped nodes from starting elections for nothing.
 
 ## 22. A read error at startup deleted the log
 
@@ -836,6 +836,66 @@ so the leader kept all of them. Messages sent at once to a new peer also opened 
 connection each, and all but one of those were never closed.
 
 **Fix:** at most 256 unanswered messages per peer, one connection, and a timeout.
+
+## 26. A long log over a slow link never arrived
+
+§24 with log compaction off, which is the default. A node that was far behind was
+sent every entry it lacked in one message, again on each heartbeat and each write.
+Behind that queue it heard no heartbeat in time, so it started elections, and the
+entries arrived with an old term. With 4 MB to catch up on, a link that needs two
+seconds for it and clients writing: 134 elections in 20 seconds, and nothing
+applied.
+
+**Fix:** a message holds at most 1 MB of entries, or a single larger one. While a
+message of over 64 KB is on its way, or one that was cut short, that follower gets
+heartbeats only, and an answer that reaches its end brings the next piece. Large messages use the
+connection snapshots have, and a second copy of one still on its way is dropped.
+Smaller messages go as before. The answer to a heartbeat also used to send the
+leader back to the start of a follower's log; it no longer moves it backwards.
+Pinned by `internal/raft/pieces_test.go` and `internal/server/slow_link_test.go`.
+
+Sending pieces brought out a second problem, in about 1 of 2,000 simulated schedules
+with tiny messages. A leader sent nothing to a node being removed, although such a
+node may campaign until its removal commits. Two of them with different long logs
+took turns leading, each undoing what the other had sent, for as long as the
+simulator ran. The leader now keeps sending to them until the removal commits.
+
+Review found three more faults in the first version, all about answers that cross
+with something else:
+
+- A follower that restarted with a conflicting tail stayed behind for ever. After a
+  restart it knows less to be committed, so where it asked to continue was below what
+  it had confirmed, and the leader took that for an old message. The simulator had
+  missed this.
+- Every write repeats a question the follower has not answered yet, and every refusal
+  brought another piece. Over a link of 2 MB/s with 40 ms delay, 4 MB took 6.4 to 6.8
+  seconds and 11 MB. It now takes 2.6 to 3.0 seconds and 4 to 5 MB (three runs each).
+- When a piece was sent again with more in it and the transport dropped that copy, the
+  next piece waited for a heartbeat.
+
+A rejection now names the index it refuses, and the leader ignores one that is not
+about its latest question. Nodes from before this do not name it, and are treated as
+before in that respect.
+
+## 27. One bad link could stop the cluster, or depose its leader for nothing
+
+**A leader that could send and not receive stopped everything.** Its heartbeats kept
+the others from starting an election, and it never heard the answers it needed to
+commit. No write succeeded for as long as the link stayed that way.
+
+**A node that had been cut off deposed the leader when it came back.** Alone, it had
+started election after election, each in a higher term. The first message with that
+term made the leader step down, and the returning node then lost the election.
+
+**Fix:** check-quorum for the first and pre-vote for the second. Each needs the other;
+[DECISIONS.md](DECISIONS.md) §10 says what they cost, with numbers. Pinned by
+`internal/raft/quorum_test.go`.
+
+The first version of check-quorum had a bug of its own. The voters that a membership
+change adds count at once, and the check could come a tick later, before they had
+answered anything. The leader then stepped down in the middle of the change. A test in
+`internal/testsim` that was already there caught it. The check now starts over when the
+configuration changes.
 
 ## 28. On Windows, a compaction was never made durable
 

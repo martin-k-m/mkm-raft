@@ -81,7 +81,7 @@ jobs:
           cache: true
 
       - name: Crash simulator
-        # Four kinds of schedule, about five minutes together.
+        # Five kinds of schedule.
         run: go test ./internal/server/ -run TestSim -v -count=1 -quorum.sim.seeds=20000 -timeout 25m
 
       # A clean run means something only if the same run reports the bugs.

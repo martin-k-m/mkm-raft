@@ -168,6 +168,7 @@ type sim struct {
 	healing   bool
 
 	diskErrors bool // disk operations also fail, not only stop
+	maxMessage int  // Config.maxMessage
 	wide       bool // seven machines, from one to six voting, and larger batches
 
 	badCommands bool // the test puts unreadable commands in the log on purpose
@@ -245,7 +246,7 @@ func (w *sim) start(n *simNode) {
 	srv, err := New(Config{
 		ID: n.id, Peers: w.voters, Addrs: addrs, DataDir: "/data",
 		ElectionTick: simElectionTick, HeartbeatTick: simHeartbeatTick,
-		SnapshotThreshold: w.threshold, fs: n.disk,
+		SnapshotThreshold: w.threshold, fs: n.disk, maxMessage: w.maxMessage,
 	})
 	if err != nil && n.disk.failed {
 		w.crash(n) // the disk said no; it may work next time
@@ -334,7 +335,10 @@ func (w *sim) run(n *simNode, installing bool, event func(*Server)) {
 
 func (w *sim) send(m raft.Message) {
 	// What a message promises has to survive the sender losing power.
-	w.termShown[m.From] = max(w.termShown[m.From], m.Term)
+	// Not a pre-vote or a yes to one, which name a term nobody is in yet.
+	if m.Type != raft.MsgPreVote && (m.Type != raft.MsgPreVoteResp || m.Reject) {
+		w.termShown[m.From] = max(w.termShown[m.From], m.Term)
+	}
 	if m.Type == raft.MsgVoteResp && !m.Reject {
 		k := [2]uint64{m.From, m.Term}
 		if prev, ok := w.votedFor[k]; ok && prev != m.To {
@@ -881,8 +885,8 @@ func (w *sim) leader() *simNode {
 }
 
 // finalRead asks the current leader for key until one read returns a value or
-// says the key is absent. A leader can still change after the cluster settled
-// (there is no pre-vote), so an error or a slow answer means asking again.
+// says the key is absent. A leader can still change after the cluster settled,
+// so an error or a slow answer means asking again.
 func (w *sim) finalRead(key string) bool {
 	for end := w.tick + simHealTicks; w.tick < end; {
 		n := w.leader()
