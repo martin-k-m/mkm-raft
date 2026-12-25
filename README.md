@@ -272,6 +272,7 @@ The write numbers were measured with all nodes in one process on one Windows mac
 - No pre-vote and no check-quorum. A cut-off leader keeps calling itself leader, though its writes do not commit.
 - Log compaction is off by default. Without `-snapshot-threshold`, the log grows without bound and a restart replays all of it.
 - A snapshot travels to a follower in one message. Log entries travel in pieces of at most 1 MB, one at a time.
+- The election timeout has to be several times the slowest disk sync, since a vote takes a few of them. With timeouts of 100 to 200 ms and syncs slowed to 60 ms, a test cluster kept holding elections. The default is 1 to 2 seconds.
 - A node removed from the cluster that misses the news keeps starting elections. The others ignore it, but during the change itself it can depose the leader and stall requests for a while. A request already waiting on such a node waits until it hears or stops.
 - If messages to the leader are lost while its heartbeats still get out, the whole cluster stops serving for as long as that lasts. No other node starts an election. Check-quorum with pre-vote would fix it.
 - A node that lost its disk must come back under a new id. Under its old id it has forgotten its votes and entries, and together with a node that was cut off all along it can overwrite committed entries. Nothing in the code checks this.
