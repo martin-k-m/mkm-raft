@@ -940,7 +940,15 @@ refusal would depose the leader. Pinned by `internal/raft/removed_test.go` and
 
 **Not covered:** a node that cannot reach the leader, or does not know it because it was
 added later; one in a newer term than the leader; one from before pre-vote; and one
-that was still a learner in the last configuration it heard of, which never asks.
+that was still a learner in the last configuration it heard of, which never asks. A
+node whose last configuration lists the current leader as a learner never asks it
+either. A removed node that was wiped and restarted under its old id is not told,
+which the README already forbids.
+
+Two side effects. The leader answers any node that is not a member, so a new node
+started with itself in `-voters` can receive the log before it is added. Adding it
+afterwards works. A removed node can also stop on the joint entry of a later change,
+and `Status` then keeps showing a joint configuration.
 
 ## What has not been found
 
