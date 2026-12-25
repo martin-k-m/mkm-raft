@@ -353,8 +353,9 @@ func (n *Node) resetElectionTimeout() {
 // queuing outbound messages. It is the whole protocol entry point.
 func (n *Node) Step(m Message) {
 	// A vote request from a node outside our configuration is ignored outright
-	// — not answered, and crucially not allowed to bump our term, which is
-	// what stops a removed server from unseating a healthy leader forever.
+	// — it gets no vote, and crucially may not bump our term, which is
+	// what stops a removed server from unseating a healthy leader forever. The
+	// leader may tell it that it was removed (see tellAgain).
 	//
 	// Unless its log is newer than ours. Then it is our configuration that may
 	// be out of date, the candidate may have been added since, and ignoring it
@@ -362,6 +363,7 @@ func (n *Node) Step(m Message) {
 	// safety rests on the log check and on one vote per term. See
 	// docs/DESIGN.md §10.1.
 	if (m.Type == MsgVote || m.Type == MsgPreVote) && !n.config.IsVoter(m.From) && !n.log.newer(m.LogIndex, m.LogTerm) {
+		n.tellAgain(m)
 		return
 	}
 
@@ -676,7 +678,7 @@ func (n *Node) maybeLeaveJoint() {
 
 // tellRemoved sends one more AppendEntries to the nodes a configuration entry
 // removed, if that entry committed just now. Until a removed node hears that,
-// it still campaigns (see mayCampaign). Nothing depends on it arriving.
+// it still campaigns (see mayCampaign). It may be lost: tellAgain makes up for it.
 func (n *Node) tellRemoved(committedBefore uint64) {
 	i := n.lastConfigIndex()
 	if i <= committedBefore || i > n.log.committed || n.config.IsJoint() {

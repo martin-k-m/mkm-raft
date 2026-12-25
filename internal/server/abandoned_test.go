@@ -86,3 +86,36 @@ func TestALeaderThatRemovedItselfAnswersItsRequests(t *testing.T) {
 		t.Fatal("the removed node still leads")
 	}
 }
+
+// A leader takes a write while cut off, and is removed before it comes back. It
+// has to hear of that, or the write waits for ever.
+func TestANodeRemovedWhileCutOffAnswersItsRequests(t *testing.T) {
+	w := scripted()
+	old := w.runUntilLeader(t, 0)
+	for i := 0; i < 5; i++ {
+		w.step()
+	}
+	w.side[old.id] = 1
+	call := w.put(old, 0, "k")
+	next := w.runUntilLeader(t, old.srv.node.Term())
+	for i := 0; i < 5; i++ {
+		w.step()
+	}
+	var rest []uint64
+	for _, id := range w.ids {
+		if id != old.id {
+			rest = append(rest, id)
+		}
+	}
+	w.run(next, false, func(s *Server) {
+		s.changeMembership(confReq{voters: rest, resp: make(chan confResult, 1)}, next.pending)
+	})
+	for i := 0; i < 50; i++ {
+		w.step()
+	}
+	if cfg := next.srv.node.Config(); next.srv.node.ConfChangeInFlight() || cfg.IsVoter(old.id) {
+		t.Fatalf("setup: the removal did not finish: %+v", cfg)
+	}
+	clear(w.side)
+	w.requireAnswers(t, []*simCall{call})
+}

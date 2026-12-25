@@ -139,6 +139,10 @@ BUGS = [
     ("check-quorum asks only the new voters", "planted", PREVOTE,
      "!n.config.HasQuorum(func(id uint64) bool { return id == n.id || n.heard[id] })",
      "!majority(n.config.Voters, func(id uint64) bool { return id == n.id || n.heard[id] })"),
+    ("removed node that missed the news is never told", "found", PREVOTE,
+     "\tn.sendAppend(m.From)\n", ""),
+    ("removed node in a newer term deposes the leader", "planted", PREVOTE,
+     " || m.Term > n.term+1 ||", " ||"),
 ]
 
 UNIT_TEST_ONLY = {
@@ -173,6 +177,9 @@ UNIT_TEST_ONLY = {
     "check-quorum counts answers from long ago",
     "check-quorum asks only the new voters",
     "new voters get no time to answer the leader",
+    # The simulator does not count what waits on a removed node that was never told.
+    "removed node that missed the news is never told",
+    "removed node in a newer term deposes the leader",
 }
 
 SUMMARY = re.compile(r"(\d+) schedules, (\d+) with a violation")

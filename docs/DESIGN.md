@@ -326,6 +326,8 @@ raise the recipient's term; and a node that is not a voter in its own
 configuration does not campaign once the entry that removed it has committed.
 As a courtesy the leader also sends the removed nodes the final configuration
 entry, and then the news that it committed, so a reachable one learns to stop.
+One that missed this asks for a pre-vote sooner or later, and the leader answers
+that with an ordinary append or snapshot ([BUGS.md](BUGS.md) §29).
 
 Both rules have an exception, and leaving it out stopped clusters for good
 ([BUGS.md](BUGS.md) §12 and §13). A node whose removal has not committed may

@@ -27,6 +27,9 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
+- A node that was cut off while it was removed never learned of it. It kept asking for
+  votes, and a request waiting on it was never answered. The leader now tells it when
+  it asks. See [docs/BUGS.md](docs/BUGS.md) §29.
 - On Windows, a power cut after a compaction could bring the old log or snapshot
   back and lose what was acknowledged since. Renames are now written through. See
   [docs/BUGS.md](docs/BUGS.md) §28.
