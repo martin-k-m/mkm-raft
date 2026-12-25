@@ -132,4 +132,4 @@ about the `default` or `stale` read modes, sessions, locks, or watches. It is
 also a KV-only result: Consul's service catalog is a different subsystem with
 different guarantees and is untouched here.
 
-The full run log is in `runs/consul.txt`.
+The full run log is in `runs/consul.txt`. The run is dated 15 August 2026 and has not been rerun since.

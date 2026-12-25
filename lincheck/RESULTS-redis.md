@@ -98,7 +98,7 @@ them was reported as a pass in this document, and the reason they were caught is
 that a clean result against Redis was known in advance to be wrong.
 
 The logs for those three discarded runs were not kept, so the counts in this
-section are from my notes at the time and are not reproducible from anything in
+section are from notes made at the time and are not reproducible from anything in
 `runs/`. Only the final run below is.
 
 ## Counts
@@ -186,4 +186,4 @@ with `TestCorrectReferenceStorePasses` (a genuinely linearizable in-memory store
 comes back clean in 10 of 10 seeds), the clean etcd and Consul results are
 results rather than silence.
 
-The full run log is in `runs/redis.txt`.
+The full run log is in `runs/redis.txt`. The run is dated 15 August 2026 and has not been rerun since.
