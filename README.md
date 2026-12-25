@@ -291,7 +291,7 @@ Found by test passes and reviews on 24 December 2026. Each is on `main`. They we
 - A node that lost its disk must come back under a new id. Under its old id it has forgotten its votes and entries, and together with a node that was cut off all along it can overwrite committed entries. Nothing in the code checks this.
 - The crash simulator's disk is a model of what POSIX promises, with reads, writes, fsyncs and renames that can also fail. It does not model bit rot, and it replaces the network layer. On Windows, directories cannot be fsynced: renames ask the system to write them through instead, and the name of a newly created log file or data directory is not explicitly made durable. No real power cut was tested.
 - The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
-- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §25, which v0.1.0 does not have.
+- This is a from-scratch implementation of Raft, not a competitor to etcd. The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §28, which v0.1.0 does not have.
 
 ## Related
 

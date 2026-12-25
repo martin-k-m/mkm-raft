@@ -849,7 +849,8 @@ Found in review. On the simulated disk, with a directory sync that does nothing,
 144 of 200 runs lost an acknowledged entry or the snapshot.
 
 **Fix:** on Windows the rename asks for `MOVEFILE_WRITE_THROUGH`, which Microsoft
-documents as not returning until the file is moved on the disk. With a rename that
+documents as not returning until the file is moved on the disk (its explicit
+flush guarantee is stated only for a move done as copy and delete). With a rename that
 keeps that promise, 0 of 200 runs lose anything. Pinned by
 `internal/server/rename_test.go`, and by `internal/storage/rename_windows_test.go`,
 which checks on Windows that the flag is passed.
