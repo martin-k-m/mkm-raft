@@ -1,12 +1,12 @@
 # Decisions
 
 The choices in `quorum` that had a real alternative, and why the alternative
-lost. Each of these was a fork in the road, not a default I fell into. Where a
+lost. Each of these was a fork in the road, not a default. Where a
 decision costs something, the cost is stated rather than left for a reader to
 discover.
 
 Design rationale for the protocol itself lives in [DESIGN.md](DESIGN.md); this
-file is the shorter list of things I could reasonably have done differently.
+file is the shorter list of things that could reasonably have been done differently.
 
 ---
 
@@ -25,9 +25,9 @@ to raise.
 It lost because sharding is a different project. The interesting problems in a
 sharded store are range splitting, rebalancing, and cross-shard atomicity, and
 none of them teach you anything about consensus; they sit on top of a consensus
-layer you must already have working. Building N copies of a Raft group I had
-not yet proven correct would have multiplied the surface area of the thing I
-was actually trying to demonstrate. The cost is a hard throughput ceiling and
+layer you must already have working. Building N copies of a Raft group
+not yet proven correct would have multiplied the surface area of the thing
+actually being demonstrated. The cost is a hard throughput ceiling and
 the fact that one slow key can block every other key.
 
 ## 2. Log compaction, off by default, with the threshold in the caller's hands

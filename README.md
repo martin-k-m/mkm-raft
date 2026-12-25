@@ -174,7 +174,7 @@ The design and the choices with a real alternative are in [docs/DESIGN.md](docs/
 
 The nightly figures are from the [run of 25 December 2026](https://github.com/martin-k-m/mkm-raft/actions/runs/51774026525). The simulator counts come from fixed seeds, so they change whenever the code or the simulator does. In the runs inspected on 23 December, the node cut off in the 3-node test was a follower, so do not count on that test to cover leader failure. The soak stops nodes at random, leaders included.
 
-The nightly workflow has not always been green. On 22 December a test in the repeated suite assumed the leader would not change. See [docs/BUGS.md](docs/BUGS.md) §8.
+The nightly workflow has not always been green. On 22 December 2026 it failed when a test write lost its leader during an election. [docs/BUGS.md](docs/BUGS.md) §8 describes this class of test failure.
 
 CI also runs `gofmt`, `go vet`, a build, a command line smoke test and a short demo.
 
@@ -226,7 +226,7 @@ python3 tools/planted_bugs.py                                        # puts bugs
 
 One laptop, all nodes on loopback. No real network. Treat these as this machine's numbers, not the store's.
 
-`go run ./cmd/demo` at 64 clients, two runs on `ed39f3b` on 25 December 2026, on a laptop that was in use: 5,676 and 4,400 writes per second, 21,264 and 19,463 reads per second. Runs on 23 December on the same laptop were faster: 8,341 writes and 36,703 reads per second (median of three).
+`go run ./cmd/demo` at 64 clients, two runs on `ed39f3b` on 25 December 2026, on a laptop that was in use: 5,676 and 4,400 writes per second, 21,264 and 19,463 reads per second. Runs on 23 December on the same laptop were faster: 7,816 writes and 36,703 reads per second (median of three).
 
 Waiting writes share one `fsync`. In an older test (August 2026, all nodes in one process on Windows), 64 clients went from 849 writes per second to 7,623 with batching, and a CPU profile without batching put 82% of samples in the `fsync`.
 
