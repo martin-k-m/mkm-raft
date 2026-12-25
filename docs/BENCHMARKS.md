@@ -24,6 +24,10 @@ against them, and because the profile that explains the whole page was taken on
 that path. The batching section states both arms explicitly and both were
 measured in one session; do not compare a number there against a number here.
 
+Dates: the un-batched tables, election, partition and profile figures were
+recorded on 15 August 2026. The batching and compaction figures were recorded on
+17 August 2026. None of these were rerun after that for this page.
+
 ---
 
 ## Environment
@@ -339,17 +343,17 @@ Ultra 9 285H laptop, WSL2, Go 1.26.8, loopback, one NVMe disk. The laptop was
 | write | 16 | 2,354 | 2,293 | 6.7 ms | 6.8 ms | 13.6 ms | 13.5 ms |
 | write | 64 | 8,341 | 7,816 | 7.1 ms | 7.5 ms | 16.0 ms | 16.1 ms |
 
-Writes were not meant to change. The last row looks 6% slower, so I ran the
-64-client write benchmark 12 more times each way, 20,000 writes a run, taking
-turns: the median was 5,499 writes/s before and 6,233 after. That is noise, or a
+Writes were not meant to change. The last row looks 6% slower, so the
+64-client write benchmark was run 12 more times each way, 20,000 writes a run,
+taking turns: the median was 5,499 writes/s before and 6,233 after. That is noise, or a
 small gain, and not a loss.
 
 ## Writes that stopped for 200 ms
 
 One CI run of the demo did 52 writes/s with 16 clients. A rerun did 2,524. That
-runner kept no trace, so the exact cause of that one run cannot be proven. I traced
-every message and disk sync on GitHub runners until it happened again. There were
-two different causes.
+runner kept no trace, so the exact cause of that one run cannot be proven. Every
+message and disk sync was then traced on GitHub runners until it happened again.
+There were two different causes.
 
 **The runner's disk.** One traced run did 84 writes/s with 16 clients. All three
 nodes were stuck in the step that writes to disk, for up to 250 ms, and came back at

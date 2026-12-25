@@ -1,6 +1,6 @@
 # RESULTS: rqlite
 
-**Verdict: no violation found at the `linearizable` and `strong` read levels. The harness does catch the documented stale read at the `weak` level.** This is a small run. Read the limits below before quoting it.
+**Verdict: no violation found at the `linearizable` and `strong` read levels. The harness does catch the documented stale read at the `weak` level.** This is a small run. Read the limits below before quoting it. Written up on 22 December 2026 and not rerun since.
 
 rqlite v10.10.2, a 3-node cluster started as plain processes (no Docker), each node in its own Linux network namespace. rqlite documents four read levels: `weak` (the default, documented as not linearizable), `linearizable`, `strong` and `none`. This harness checks `linearizable`, `strong` and `weak`. It never uses `none`.
 
@@ -48,4 +48,4 @@ The two violations at the weak level are the documented behaviour, found in the 
 - The run logs are not stored in `runs/`. They were left on the machine that ran them.
 - Not tested: read replicas, more than 3 nodes, membership changes, clock faults, disk faults, multi-key transactions, queued writes, long runs.
 - 235 to 540 in-doubt operations per 20 schedules is expected. Writes sent to a paused, killed or cut-off node time out and are recorded as maybe-happened.
-- I did not compare against any third-party test of rqlite and make no claim about one.
+- No comparison was made against any third-party test of rqlite, and no claim is made about one.

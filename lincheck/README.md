@@ -62,7 +62,7 @@ leaderless window. Both are addressed structurally:
 The coverage floor is not decorative. The first real etcd run failed it: all 60
 operations completed in 87ms, before the first fault was injected. Without the
 floor that run would have reported a clean pass against a cluster that was never
-disturbed. That run's log was not kept, so those two numbers are from my notes
+disturbed. That run's log was not kept, so those two numbers are from notes made at the time
 and are not reproducible from `runs/`.
 
 ## The adapter interface
@@ -173,8 +173,8 @@ says nothing about any of them. etcd's own robustness suite validates its watch
 contract with nine separate hand-written validators, none of which are
 linearizability checks; that is the right shape, and it is not what this is.
 
-Nothing in this repository has been sent anywhere. No issue was filed, no
-maintainer contacted, nothing pushed.
+Nothing in this repository has been sent anywhere. No issue was filed and no
+maintainer contacted.
 
 ## Licence
 

@@ -5,12 +5,12 @@
 The fourth target was to be a hosted queue or KV service, reachable without
 credentials and without payment.
 
-No such service was used, because every candidate I could identify requires
+No such service was used, because every candidate identified requires
 creating something before it will accept a write:
 
 - Cloudflare Workers KV, Deta, Upstash, Vercel KV, DynamoDB, Firestore: all
   require an account and an API token.
-- The "no signup" KV services I am aware of (kvdb.io and similar) still require
+- Known "no signup" KV services (kvdb.io and similar) still require
   creating a bucket or a token first, which is account creation by another name.
 
 The task's constraints are explicit: do not sign up for anything, do not enter

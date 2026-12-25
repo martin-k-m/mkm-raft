@@ -136,4 +136,4 @@ in the direction of correctness by construction. It also says nothing about
 watch, leases, multi-key transactions, or serializable reads, none of which this
 tool checks.
 
-The full run log is in `runs/etcd.txt`.
+The full run log is in `runs/etcd.txt`. The run is dated 15 August 2026 and has not been rerun since.
