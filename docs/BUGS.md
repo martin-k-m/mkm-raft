@@ -1,12 +1,14 @@
 # Bugs
 
-Real defects found in `quorum`, in the order I found them. Every entry names
+This project was built with Claude Code. Where an entry below says "I", read
+it as the work done in those sessions.
+
+Real defects found in `quorum`, in the order they were found. Every entry names
 the mechanism, not the category, and names the thing that caught it.
 
 The pattern worth noticing in §1 to §8: four were caught by the
 linearizability checker, and four were bugs in the testing apparatus itself
-rather than in the store. None of those eight were caught by reading the code,
-and I had read all of it. §9 to §14 came later, with the crash simulator
+rather than in the store. None of those eight was caught by reading the code. §9 to §14 came later, with the crash simulator
 described in [EXPLAIN.md](../EXPLAIN.md). §9 was first spotted by reading the
 snapshot code. §15 to §19 came from a review that read the code against the
 simulator and looked for what the simulator could not see. §20 came from one
