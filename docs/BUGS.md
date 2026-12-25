@@ -897,6 +897,28 @@ answered anything. The leader then stepped down in the middle of the change. A t
 `internal/testsim` that was already there caught it. The check now starts over when the
 configuration changes.
 
+## 28. On Windows, a compaction was never made durable
+
+A compaction and a snapshot each write a new file and rename it into place. The
+rename counts only once the directory is synced, and Windows cannot do that, so
+there the sync did nothing (§17). A power cut could bring the old log back without
+the entries acknowledged since, or keep the shortened log and lose the snapshot
+that replaced the rest.
+
+Found in review. On the simulated disk, with a directory sync that does nothing,
+144 of 200 runs lost an acknowledged entry or the snapshot.
+
+**Fix:** on Windows the rename asks for `MOVEFILE_WRITE_THROUGH`, which Microsoft
+documents as not returning until the file is moved on the disk (its explicit
+flush guarantee is stated only for a move done as copy and delete). With a rename that
+keeps that promise, 0 of 200 runs lose anything. Pinned by
+`internal/server/rename_test.go`, and by `internal/storage/rename_windows_test.go`,
+which checks on Windows that the flag is passed.
+
+**Not covered:** the name of a new file or data directory on Windows, which still
+has only what NTFS gives it. The promise itself was not tested: no real machine lost
+power, and a drive that lies about its cache can break it.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability

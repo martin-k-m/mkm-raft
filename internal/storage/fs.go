@@ -29,6 +29,8 @@ type FS interface {
 	OpenFile(name string, flag int) (File, error)
 	// ReadFile returns an error satisfying os.IsNotExist for a missing file.
 	ReadFile(name string) ([]byte, error)
+	// Rename replaces newName. It is durable after SyncDir, or, where a directory
+	// cannot be synced, when it returns.
 	Rename(oldName, newName string) error
 	// SyncDir makes the names in dir durable: files created or renamed there.
 	SyncDir(dir string) error
@@ -56,11 +58,12 @@ func (osFS) OpenFile(name string, flag int) (File, error) {
 
 func (osFS) ReadFile(name string) ([]byte, error) { return os.ReadFile(name) }
 
-func (osFS) Rename(oldName, newName string) error { return os.Rename(oldName, newName) }
+func (osFS) Rename(oldName, newName string) error { return rename(oldName, newName) }
 
 // SyncDir fsyncs a directory so that a file created or renamed inside it is
-// durable. Windows cannot fsync a directory, so there it does nothing. Anywhere
-// else a failure is an error: the caller is about to rely on the name.
+// durable. Windows cannot fsync a directory, so there it does nothing: rename
+// asks for durability itself, and a created name has only what NTFS gives it.
+// Anywhere else a failure is an error: the caller is about to rely on the name.
 func (osFS) SyncDir(dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil

@@ -118,6 +118,6 @@ simulator also checks each claim at the moment it is made.
 - The simulator replaces the network layer (`internal/transport`) and the event
   loop's `select`. The tests that use real sockets cover those.
 - A snapshot travels in one message. Large state would need it in pieces.
-- On Windows a directory cannot be fsynced, so a file name is not known to be
-  durable there.
+- On Windows a directory cannot be fsynced. Renames are written through; the
+  name of a newly created file is not known to be durable there.
 - Many random runs are evidence, not a proof.

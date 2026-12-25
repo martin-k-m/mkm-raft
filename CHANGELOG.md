@@ -27,6 +27,9 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
+- On Windows, a power cut after a compaction could bring the old log or snapshot
+  back and lose what was acknowledged since. Renames are now written through. See
+  [docs/BUGS.md](docs/BUGS.md) §28.
 - A leader that could send but not receive stopped the whole cluster, and a node that
   had been cut off deposed the leader when it came back. Nodes now ask before they
   start an election (pre-vote), and a leader without a majority steps down
