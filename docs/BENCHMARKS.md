@@ -153,7 +153,7 @@ in front of a single server.
 This is the finding batching was built to address, and [Batching](#batching)
 measures what it moved. The tables above are the baseline it is read against.
 
-Five nodes cost roughly 30% of the three-node throughput. Part of that is the
+Five nodes cost 23% to 30% of the three-node throughput. Part of that is the
 larger quorum and the two extra sets of `AppendEntries` RPCs; part is the
 five-way contention for one physical NVMe device noted above.
 
