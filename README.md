@@ -268,8 +268,10 @@ The write numbers were measured with all nodes in one process on one Windows mac
 - Replication is not pipelined.
 - The peer protocol is `net/rpc` over plain TCP with no TLS and no authentication. Run it only on a network you control. See [SECURITY.md](SECURITY.md).
 - A write sent to a leader that then loses its majority waits until that node hears from the cluster again or stops. A read is refused once the leader steps down, after one to two election timeouts. The command line does not set a timeout.
-- Nodes from before pre-vote do not answer it. While a majority of the cluster still runs such a version, an upgraded node cannot be elected.
+- Writes may stop during a rolling upgrade from a version without pre-vote. Such a node does not ignore a pre-vote: it moves to the higher term first, then does not answer. While a majority runs the old version, an upgraded node cannot be elected, and even one old node can block a three node cluster while the third node is down.
 - The command line does not follow the leader hint. You retry.
+- Recovery rewrites the log in place. A drive that destroys a sector when power fails in the middle of a write can therefore lose acknowledged data.
+- On Windows, compaction relies on a rename that is not made durable.
 - A leader that hears from no majority for one to two election timeouts steps down, so a very bad network leaves it without a leader more of the time than before: with three nodes from about 40% of messages lost, with five from about 50%. See [docs/DECISIONS.md](docs/DECISIONS.md) §10.
 - Log compaction is off by default. Without `-snapshot-threshold`, the log grows without bound and a restart replays all of it.
 - A snapshot travels to a follower in one message. Log entries travel in pieces of at most 1 MB, one at a time.

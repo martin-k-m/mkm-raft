@@ -235,3 +235,40 @@ func TestAnAnswerToTheFirstCopyOfAPieceBringsTheNext(t *testing.T) {
 	}
 	t.Fatal("nothing goes out before the next heartbeat")
 }
+
+// Small writes still in flight are answered while a large piece is on its way.
+// Those answers are progress, but they say nothing about the piece.
+func TestAnswersToEarlierWritesDoNotResendALargePiece(t *testing.T) {
+	net := newNetwork(t, 1, 2, 3)
+	net.campaign(1)
+	leader, follower := net.nodes[1], net.nodes[2]
+	write := func(size int) {
+		leader.Step(Message{Type: MsgProp, Entries: []Entry{{Data: make([]byte, size)}}})
+	}
+	large := 0
+	sent := func() []Message {
+		ms := to(2, leader.ReadMessages())
+		for _, m := range ms {
+			if m.Bulk() {
+				large++
+			}
+		}
+		return ms
+	}
+	for range 20 {
+		write(1)
+	}
+	small := sent()
+	write(1000 << 10)
+	sent()
+	for _, m := range small {
+		follower.Step(m)
+		for _, a := range to(1, follower.ReadMessages()) {
+			leader.Step(a)
+		}
+		sent()
+	}
+	if large != 1 {
+		t.Fatalf("the large piece was sent %d times", large)
+	}
+}

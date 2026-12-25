@@ -406,5 +406,7 @@ there still waits, because its entry may yet commit.
 **An election takes one more round trip**, between the pre-vote and the vote. Over
 loopback that does not show in the times above. Between distant machines it will.
 
-**A mixed cluster.** Nodes from before this change ignore a pre-vote. While they are the
-majority, an upgraded node cannot be elected.
+**A mixed cluster.** Nodes from before this change do not ignore a pre-vote. They move to
+its higher term first, and then do not answer it. While they are the majority, an upgraded
+node cannot be elected, and even one old node can block a three node cluster while the
+third node is down. So writes may stop during a rolling upgrade.
