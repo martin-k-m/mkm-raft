@@ -8,7 +8,7 @@ The project used to be named quorum. The command, the Go module and the dashboar
 
 **Measured:** 200 randomized schedules over real sockets, with partitions, a lossy network and node restarts, 0 violations (nightly soak, 24 December 2026). That soak stops nodes cleanly and never cuts power. A separate crash simulator does, on a simulated disk and network: 20,000 schedules, 366,951 power cuts and 157,291 process crashes, 0 violations (CI, 24 December 2026). [All results](#how-it-was-tested).
 
-**Being fixed:** two known disk-error bugs (on `main`, a disk read error or a failed `fsync` can lose acknowledged data). See [open bugs](#open-bugs).
+**Known limits:** a power cut can lose acknowledged data on some drives and on Windows with compaction. See [open bugs](#open-bugs).
 
 <img src="docs/img/dashboard.png" width="640" alt="The cluster dashboard: node 3 is stopped, node 2 leads term 2, and a write has committed on the two remaining nodes">
 
@@ -265,16 +265,13 @@ The write numbers were measured with all nodes in one process on one Windows mac
 
 ## Open bugs
 
-Found by a test pass on 24 December 2026. Each is still on `main`. All were reproduced in tests on a simulated disk or network, or over local sockets, not on failing hardware.
+Found by test passes and reviews on 24 December 2026. Each is on `main`. They were found on a simulated disk or network, or over local sockets, not on failing hardware.
 
-| Bug | Fix |
+| Bug | State |
 |---|---|
-| One read error while a node starts is taken for a torn log, and the rest of the log is deleted | In [PR 24](https://github.com/martin-k-m/mkm-raft/pull/24), not merged |
-| After a failed `fsync` and a restart, a node can acknowledge what is not on disk, and can vote twice in one term | In [PR 24](https://github.com/martin-k-m/mkm-raft/pull/24), not merged |
-| A snapshot that takes longer than an election timeout never installs | In [PR 24](https://github.com/martin-k-m/mkm-raft/pull/24), not merged |
-| A paused peer makes the leader queue messages without limit | In [PR 24](https://github.com/martin-k-m/mkm-raft/pull/24), not merged |
-| Concurrent first sends to a peer leak connections | In [PR 24](https://github.com/martin-k-m/mkm-raft/pull/24), not merged |
 | A node that rejoins with an empty disk under its old id can overwrite committed entries | Use a new id. The code cannot check this |
+| Recovery rewrites the log in place. A drive that destroys a sector when power fails mid-write can lose acknowledged entries | Open. Shown on a model of such a drive |
+| On Windows, compaction relies on a rename that is never made durable, so a power cut can lose acknowledged entries | Open. Shown on a simulated disk |
 
 ## Limits
 
