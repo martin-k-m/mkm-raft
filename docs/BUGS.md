@@ -1,12 +1,13 @@
 # Bugs
 
-Real defects found in `quorum`, in the order I found them. Every entry names
+This project was built with Claude Code.
+
+Real defects found in `quorum`, in the order they were found. Every entry names
 the mechanism, not the category, and names the thing that caught it.
 
 The pattern worth noticing in §1 to §8: four were caught by the
 linearizability checker, and four were bugs in the testing apparatus itself
-rather than in the store. None of those eight were caught by reading the code,
-and I had read all of it. §9 to §14 came later, with the crash simulator
+rather than in the store. None of those eight was caught by reading the code. §9 to §14 came later, with the crash simulator
 described in [EXPLAIN.md](../EXPLAIN.md). §9 was first spotted by reading the
 snapshot code. §15 to §19 came from a review that read the code against the
 simulator and looked for what the simulator could not see. §20 came from one
@@ -15,7 +16,7 @@ slow run of the demo in CI.
 **A note on commit hashes.** `quorum` is committed one milestone at a time,
 so a bug found while building a milestone and fixed before that milestone
 landed does not have its own isolated fix diff — the fix is part of the
-milestone commit. Where that is the case I say so and point at the earlier
+milestone commit. Where that is the case the entry says so and points at the earlier
 commit where the defective code is still visible, so the claim is checkable
 rather than something you have to take from the commit message. Bugs 4 through 7
 have their own commits, because each was found after the code it broke had
@@ -25,10 +26,10 @@ already shipped.
 
 ## 1. The checker's own tied-timestamp false deadlock
 
-**Symptom.** Histories I could linearize by hand were reported as
+**Symptom.** Histories that could be linearized by hand were reported as
 non-linearizable. The checker would exhaust its search and return a violation
 for a history where a valid ordering plainly existed. It was not rare — it
-turned up as soon as I ran the checker against a real cluster instead of
+turned up as soon as the checker was run against a real cluster instead of
 hand-written fixtures.
 
 **Root cause.** The search picks the next operation to place by asking
@@ -42,9 +43,9 @@ the checker reported no linearization existed when one did. Ties are not
 exotic: `time.Now()` on Windows has a coarse enough resolution that two fast
 back-to-back operations routinely share an instant.
 
-**How it was caught.** By disbelieving my own tool. The checker was reporting
+**How it was caught.** By disbelieving the tool. The checker was reporting
 violations against a cluster whose other tests all passed, so either the store
-had a deep bug or the checker did. I shrank a reported history by hand until it
+had a deep bug or the checker did. A reported history was shrunk by hand until it
 was two Gets and a Put, at which point the linearization was obvious by
 inspection and the checker was clearly wrong. This is the reason the entry is
 first: a checker that reports false violations is worse than no checker, because
@@ -68,7 +69,7 @@ violations against a live 3-node cluster: a `Get` returning a value, or
 returning "not found", that no sequential execution could explain given the
 writes that had already completed.
 
-The violations only appeared once I widened the fault window. My first chaos
+The violations only appeared once the fault window was widened. The first chaos
 harness partitioned the cluster for less time than an election takes, which
 meant the majority side never actually finished replacing the isolated leader,
 and the hazard never had a chance to occur. The test looked like it was
@@ -96,8 +97,8 @@ linearizable store must not do.
 `internal/server/linearizability_test.go`, once the partition hold was
 lengthened to 400ms — deliberately longer than the 100-200ms randomized
 election timeout — so the isolated leader spent real time wrong. The checker
-found it; no test of mine was asserting anything about reads under partition,
-and I would not have thought to write one.
+found it; no test was asserting anything about reads under partition,
+and none had been planned.
 
 **Fix.** `c60b1fc`. `Get` now proposes an empty entry through the normal
 replication path and only answers once *that* entry has committed and applied.
@@ -143,8 +144,8 @@ made every `Get` append an entry too, roughly doubling the number of pending
 entries exposed to a truncation.
 
 **How it was caught.** The same chaos test, `TestLinearizabilityAcrossFaultInjectedSchedules`,
-after the read barrier landed. I want to be clear that I did not reason my way
-to this one either. The checker produced a history in which an acknowledged
+after the read barrier landed. Reasoning did not find
+this one either. The checker produced a history in which an acknowledged
 write was invisible to a later read, and tracing which entry had actually
 occupied that index at apply time was how the mechanism turned up.
 
@@ -181,20 +182,20 @@ what a fault-injected run manufactures on purpose. Dropping it is unsound in
 both directions:
 
 - A slow write that lands after its client gave up makes a later read of that
-  value look impossible. That produced the false violations I was seeing.
+  value look impossible. That produced the false violations being seen.
 - A slow write that lands *on top of* another value can hide a real violation,
   because the history no longer contains the operation that would have exposed
   it.
 
-The second direction is why this is the entry I care about most. The visible
+The second direction is why this entry matters most. The visible
 symptom was false positives, which are annoying. The invisible symptom was that
 the checker's headline "0 violations found" was weaker than it claimed, because
 some fraction of the histories being checked had had the inconvenient
 operations removed from them.
 
 **How it was caught.** By refusing to accept a flaky checker. The violation was
-intermittent and I could have suppressed it; instead I printed the full history
-for a failing seed and found the missing write by comparing it against what the
+intermittent and could have been suppressed; instead the full history was printed
+for a failing seed, and the missing write was found by comparing it against what the
 cluster actually contained afterwards. The checker was right that the history it
 was given was impossible. The history it was given was wrong.
 
@@ -269,8 +270,8 @@ the store.
 
 It is worth being explicit that this is the same defect as §4 arriving through
 a different door. §4 was "a write that timed out may still commit." This is "a
-write that returned an error may still commit." I fixed the first, wrote it up
-as a lesson about modelling unknown outcomes, and then left the same hole open
+write that returned an error may still commit." The first was fixed and written up
+as a lesson about modelling unknown outcomes, while the same hole stayed open
 one branch of the same `switch` statement away.
 
 **Fix.** `730daf3` (`A randomized soak, and the harness bug it found on its
@@ -481,7 +482,7 @@ logical cores and pinned to `GOMAXPROCS=2` to approximate the runner. 148s and
 whatever the runner does to these tests is not simply having fewer CPUs.
 
 **How it relates to [#7](#7-two-chaos-harnesses-walked-away-from-the-cluster-during-an-election).**
-Same family, different mechanism, and I am not assuming they share a cause. #7
+Same family, different mechanism, and there is no reason to assume they share a cause. #7
 was the *harness* giving up while the cluster was fine. Here the cluster itself
 reports losing leadership, and the tests that notice are the ones covering the
 three features most recently added to `internal/server`: compaction, learners,
@@ -978,8 +979,8 @@ go test ./internal/server/ -run TestLinearizabilitySoak \
 ```
 
 250 schedules, seeds 900000-900249, alternating 3 and 5 nodes, 385.8 s, **0
-linearizability violations**. Every schedule passed. I did not keep the total
-operation count from that run, so the 48,443 above still refers to the 70000
+linearizability violations**. Every schedule passed. The total
+operation count from that run was not kept, so the 48,443 above still refers to the 70000
 range; these seeds add coverage, not a counted total.
 
 That is a weaker statement than it may look, and it is worth saying plainly: it
