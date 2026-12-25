@@ -74,6 +74,9 @@ type Node struct {
 	// and not yet acknowledged. Until it is, or until the next heartbeat, that
 	// follower is sent no more entries or snapshots.
 	held map[uint64]uint64
+	// first is where the first copy of the piece sent to a follower ends. A later
+	// copy can carry more, but an answer that reaches this far releases held.
+	first map[uint64]uint64
 
 	// Leader read state; see read.go. Rounds are numbered for the life of the
 	// process, so an answer from an earlier term never fits a later round.
@@ -152,6 +155,7 @@ func New(c Config) *Node {
 		next:             map[uint64]uint64{},
 		match:            map[uint64]uint64{},
 		held:             map[uint64]uint64{},
+		first:            map[uint64]uint64{},
 		readAck:          map[uint64]uint64{},
 		baseElection:     c.ElectionTick,
 		heartbeatTimeout: c.HeartbeatTick,
@@ -298,6 +302,7 @@ func (n *Node) recomputeConfig() {
 			n.next[id] = n.log.lastIndex() + 1
 			n.match[id] = 0
 			delete(n.held, id)
+			delete(n.first, id)
 		}
 	}
 }
@@ -416,6 +421,7 @@ func (n *Node) becomeLeader() {
 	n.next = map[uint64]uint64{}
 	n.match = map[uint64]uint64{}
 	n.held = map[uint64]uint64{}
+	n.first = map[uint64]uint64{}
 	n.termStart = n.log.lastIndex() + 1
 	n.readConfirmed, n.readWanted = n.readSent, false
 	n.readAck = map[uint64]uint64{}
@@ -713,6 +719,7 @@ func (n *Node) stepAppendResp(m Message) {
 		n.next[m.From] = max(match+1, min(next, refused))
 		if n.next[m.From] > n.log.offset() {
 			delete(n.held, m.From) // entries were refused, so others have to go
+			delete(n.first, m.From)
 		}
 		n.sendAppend(m.From)
 		return
@@ -722,7 +729,6 @@ func (n *Node) stepAppendResp(m Message) {
 	// the whole term, so an older answer must not take that back. It used to, and
 	// a leader that had compacted since then sent a snapshot in place of entries
 	// the follower was waiting for. See docs/BUGS.md §20.
-	confirmed := n.match[m.From]
 	n.match[m.From] = max(n.match[m.From], m.Match)
 	// Never backwards: the answer to a plain heartbeat confirms nothing new, and
 	// only a rejection says that next was too high.
@@ -730,10 +736,11 @@ func (n *Node) stepAppendResp(m Message) {
 	n.maybeCommit()
 	// Entries after a snapshot or a large message were held back. This is
 	// the only thing that sends them before the next heartbeat. An answer that
-	// covers less than what is held still counts if it confirms something new: it
-	// was sent twice, with more in it the second time, and the transport drops a
-	// second copy while the first is on its way.
-	if at := n.held[m.From]; n.role == Leader && at != 0 && (m.Match >= at || m.Match > confirmed) {
+	// covers less than what was last sent still counts if it reaches the end of
+	// the first copy: the piece was sent twice, with more in it the second time,
+	// and the transport drops a second copy while the first is on its way. An
+	// answer to something sent earlier does not, however new what it confirms.
+	if n.role == Leader && n.held[m.From] != 0 && m.Match >= n.first[m.From] {
 		delete(n.held, m.From)
 		n.sendAppend(m.From)
 	}
@@ -816,7 +823,7 @@ func (n *Node) sendAppend(to uint64) {
 	// The entries this follower needs start below the compaction point, so they
 	// no longer exist to send. A snapshot is the only way it can catch up.
 	if prev < n.log.offset() && n.snap != nil {
-		n.held[to] = n.snap.Index
+		n.hold(to, prev, n.snap.Index)
 		n.send(Message{Type: MsgSnap, To: to, Term: n.term, Snap: n.snap})
 		return
 	}
@@ -831,9 +838,18 @@ func (n *Node) sendAppend(to uint64) {
 	}
 	last := prev + uint64(len(m.Entries))
 	if last < n.log.lastIndex() || m.Bulk() {
-		n.held[to] = last
+		n.hold(to, prev, last)
 	}
 	n.send(m)
+}
+
+// hold records that a piece following prev and ending at last is on its way. It
+// is the same piece as before if the first copy ends between the two.
+func (n *Node) hold(to, prev, last uint64) {
+	n.held[to] = last
+	if end := n.first[to]; end <= prev || end > last {
+		n.first[to] = last
+	}
 }
 
 func (n *Node) send(m Message) {

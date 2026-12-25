@@ -848,7 +848,7 @@ applied.
 
 **Fix:** a message holds at most 1 MB of entries, or a single larger one. While a
 message of over 64 KB is on its way, or one that was cut short, that follower gets
-heartbeats only, and its answer brings the next piece. Large messages use the
+heartbeats only, and an answer that reaches its end brings the next piece. Large messages use the
 connection snapshots have, and a second copy of one still on its way is dropped.
 Smaller messages go as before. The answer to a heartbeat also used to send the
 leader back to the start of a follower's log; it no longer moves it backwards.
