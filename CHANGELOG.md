@@ -66,6 +66,8 @@ milestones are done, and they ship together as 0.1.0.
   exchange; and directory fsync errors were ignored, with a new data directory
   never synced. A node now refuses to run if a directory cannot be fsynced,
   except on Windows. See [docs/BUGS.md](docs/BUGS.md) §15 to §17.
+- A membership change to nodes the leader has no address for was accepted and stopped
+  the cluster for good. It is now refused. See [docs/BUGS.md](docs/BUGS.md) §33.
 
 ### Added
 

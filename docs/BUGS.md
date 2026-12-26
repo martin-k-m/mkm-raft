@@ -11,7 +11,7 @@ rather than in the store. None of those eight was caught by reading the code. §
 described in [EXPLAIN.md](../EXPLAIN.md). §9 was first spotted by reading the
 snapshot code. §15 to §19 came from a review that read the code against the
 simulator and looked for what the simulator could not see. §20 came from one
-slow run of the demo in CI.
+slow run of the demo in CI. §30 onward were found by review on 25 December 2026.
 
 **A note on commit hashes.** `quorum` is committed one milestone at a time,
 so a bug found while building a milestone and fixed before that milestone
@@ -950,6 +950,23 @@ Two side effects. The leader answers any node that is not a member, so a new nod
 started with itself in `-voters` can receive the log before it is added. Adding it
 afterwards works. A removed node can also stop on the joint entry of a later change,
 and `Status` then keeps showing a joint configuration.
+
+## 33. A membership change to unknown nodes stopped the cluster for good
+
+`quorum members -voters=4,5,6` on a cluster of nodes 1, 2 and 3, started without
+addresses for 4, 5 and 6, was accepted. The joint configuration counts as soon as it is
+in the log, and it needs a majority of 4, 5 and 6, which no message can reach. It never
+committed. No write did after it, and neither could a change back.
+
+Found by review on 25 December 2026.
+
+**Fix:** the leader refuses a voter that is not in its own address list, and names the
+node. Pinned by `TestVotersWithoutAnAddressAreRejected` in
+`internal/server/membership_test.go`.
+
+**Not covered:** nodes that have an address and are not running. A change to a set in
+which a majority is down still stops the cluster until they start. The leader also cannot
+check the address lists of the other nodes.
 
 ## What has not been found
 

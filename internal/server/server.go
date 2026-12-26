@@ -445,7 +445,7 @@ func (s *Server) Get(key []byte) (value []byte, found bool, leaderHint uint64, e
 //
 // Adding a node also requires that node to be running and reachable, and
 // requires the other nodes to already have its address in their Config.Addrs
-// (see Config's doc).
+// (see Config's doc). The leader refuses a voter that is missing from its own.
 func (s *Server) ChangeMembership(voters []uint64) (index uint64, leaderHint uint64, err error) {
 	resp := make(chan confResult, 1)
 	select {
@@ -723,7 +723,18 @@ func (s *Server) addLearner(req learnerReq, pending map[uint64]pendingEntry) {
 // resolves through the same pending map, and like a Propose it only counts as
 // committed if the entry that lands at its index still carries the term it was
 // appended in.
+//
+// Voters this node has no address for are refused. The change needs a majority of
+// them, so it would never finish, and nothing after it would commit either.
 func (s *Server) changeMembership(req confReq, pending map[uint64]pendingEntry) {
+	if s.node.Role() == raft.Leader {
+		for _, id := range req.voters {
+			if _, ok := s.cfg.Addrs[id]; !ok {
+				req.resp <- confResult{err: fmt.Errorf("server: no address for node %d: every node has to be started with it in its address list (-peers) before it can be added", id)}
+				return
+			}
+		}
+	}
 	before := s.snapshot()
 	term := s.node.Term()
 	idx, err := s.node.ProposeConfChange(req.voters)
