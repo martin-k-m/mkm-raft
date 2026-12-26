@@ -259,6 +259,7 @@ Found by test passes and reviews on 24 and 25 December 2026. Still open on `main
 ## Limits
 
 - Single-key operations only. No transactions and no sharding: one Raft group, one keyspace.
+- The lock that keeps a second node off a data directory needs `flock`, or Windows. On Solaris, AIX, Plan 9 and other systems without it, a second node on the same directory is not refused, so acknowledged writes can be lost there.
 - Every `get` waits for one round trip to a majority. There is no lease read and no follower read.
 - Replication is not pipelined.
 - A membership change needs a majority of the new voters to be running. The leader refuses a voter it has no address for, but not one that is down, and until a majority of them starts, nothing commits.
