@@ -135,6 +135,18 @@ func parsePeers(spec string) (addrs map[uint64]string, ids []uint64, err error) 
 	return addrs, ids, nil
 }
 
+// parse refuses arguments left over after the flags. Ignoring them stored half of
+// a value that has a space in it and was not quoted.
+func parse(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%s: unexpected argument %q (quote a value that has spaces in it)", fs.Name(), fs.Arg(0))
+	}
+	return nil
+}
+
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	id := fs.Uint64("id", 0, "this node's id (must appear in -peers)")
@@ -145,7 +157,7 @@ func runServe(args []string) error {
 	heartbeatTick := fs.Int("heartbeat-tick", 2, "ticks between a leader's heartbeats")
 	tickInterval := fs.Duration("tick-interval", 100*time.Millisecond, "wall-clock duration of one logical tick")
 	snapshotThreshold := fs.Uint64("snapshot-threshold", 0, "take a snapshot and shorten the log every this many applied entries; 0 never does")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 
@@ -205,11 +217,16 @@ func runPut(args []string) error {
 	addr := fs.String("addr", "", "address of any node in the cluster")
 	key := fs.String("key", "", "key to write")
 	value := fs.String("value", "", "value to write")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *addr == "" || *key == "" {
 		return fmt.Errorf("put requires -addr and -key")
+	}
+	hasValue := false
+	fs.Visit(func(f *flag.Flag) { hasValue = hasValue || f.Name == "value" })
+	if !hasValue {
+		return fmt.Errorf(`put requires -value (use -value "" to store an empty value)`)
 	}
 	return propose(*addr, fsm.EncodePut([]byte(*key), []byte(*value)))
 }
@@ -218,7 +235,7 @@ func runDelete(args []string) error {
 	fs := flag.NewFlagSet("delete", flag.ExitOnError)
 	addr := fs.String("addr", "", "address of any node in the cluster")
 	key := fs.String("key", "", "key to delete")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *addr == "" || *key == "" {
@@ -286,7 +303,7 @@ func runMembers(args []string) error {
 	fs := flag.NewFlagSet("members", flag.ExitOnError)
 	addr := fs.String("addr", "", "address of any node in the cluster")
 	voters := fs.String("voters", "", "if set, the comma-separated node ids the cluster should consist of after the change")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *addr == "" {
@@ -344,7 +361,7 @@ func runTransfer(args []string) error {
 	fs := flag.NewFlagSet("transfer", flag.ExitOnError)
 	addr := fs.String("addr", "", "address of the current leader")
 	to := fs.Uint64("to", 0, "id of the voter to hand leadership to")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *addr == "" || *to == 0 {
@@ -381,7 +398,7 @@ func runGet(args []string) error {
 	fs := flag.NewFlagSet("get", flag.ExitOnError)
 	addr := fs.String("addr", "", "address of any node in the cluster")
 	key := fs.String("key", "", "key to read")
-	if err := fs.Parse(args); err != nil {
+	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *addr == "" || *key == "" {

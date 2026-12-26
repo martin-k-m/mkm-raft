@@ -274,3 +274,18 @@ func TestReportPrintsFullMinimizedHistory(t *testing.T) {
 		}
 	}
 }
+
+// An adapter may return an empty value as nil. The checker used to take that for
+// "value not recorded" and accept it whatever had been written.
+func TestEmptyReadOfANonEmptyValueIsAViolation(t *testing.T) {
+	for _, empty := range [][]byte{nil, {}} {
+		read := get(0, "k", "", true, 20, 30)
+		read.ResultValue = empty
+		if res := checkOne(t, []Op{put(0, "k", "a", 0, 10), read}); res.Verdict != Violation {
+			t.Errorf("Get -> %#v after Put a had returned: %v", empty, res.Verdict)
+		}
+		if res := checkOne(t, []Op{put(0, "k", "", 0, 10), read}); res.Verdict != Linearizable {
+			t.Errorf("Get -> %#v after an empty Put: %v", empty, res.Verdict)
+		}
+	}
+}

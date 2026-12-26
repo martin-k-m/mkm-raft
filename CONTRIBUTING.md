@@ -12,8 +12,8 @@ You need Go (the CI uses the current stable release). There are no third-party
 dependencies.
 
 ```bash
-git clone https://github.com/martin-k-m/quorum
-cd quorum
+git clone https://github.com/martin-k-m/mkm-raft
+cd mkm-raft
 go build ./cmd/quorum
 go test ./... -race
 ```

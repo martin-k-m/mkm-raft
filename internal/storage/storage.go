@@ -54,14 +54,37 @@ type Storage struct {
 	f       File
 	slowest *atomic.Int64
 	path    string // kept so Compact can rewrite the file and SaveSnapshot can sit beside it
+	// locked keeps other processes away from the log. It is a file of its own
+	// because Compact replaces the log. Nil on a caller's disk.
+	locked *os.File
 }
 
 // Open opens (creating if absent) the durable log at path. Call Recover
 // before making any Append call to position the file correctly and to learn
 // what was already durable.
-func Open(path string) (*Storage, error) { return OpenFS(osFS{}, path) }
+//
+// It fails if the log is already open, here or in another process: Recover would
+// cut off whatever the other one is in the middle of writing.
+func Open(path string) (*Storage, error) {
+	name := path + ".lock"
+	locked, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("storage: open %s: %w", name, err)
+	}
+	if err := lock(locked); err != nil {
+		locked.Close()
+		return nil, fmt.Errorf("storage: lock %s (is another node running on this data directory?): %w", name, err)
+	}
+	s, err := OpenFS(osFS{}, path)
+	if err != nil {
+		locked.Close()
+		return nil, err
+	}
+	s.locked = locked
+	return s, nil
+}
 
-// OpenFS is Open on a caller's disk.
+// OpenFS is Open on a caller's disk, without the lock.
 func OpenFS(fsys FS, path string) (*Storage, error) {
 	slowest := new(atomic.Int64)
 	fsys = timedFS{fsys, slowest}
@@ -260,10 +283,14 @@ func (s *Storage) appendAndSync(b []byte) error {
 	return nil
 }
 
-// Close syncs and closes the underlying file.
+// Close syncs and closes the underlying file, and then lets others open it.
 func (s *Storage) Close() error {
 	_ = s.f.Sync()
-	return s.f.Close()
+	err := s.f.Close()
+	if s.locked != nil {
+		s.locked.Close()
+	}
+	return err
 }
 
 // --- record encoding ---------------------------------------------------------

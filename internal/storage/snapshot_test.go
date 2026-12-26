@@ -143,6 +143,7 @@ func TestCompactShrinksTheLogAndKeepsTheTail(t *testing.T) {
 		t.Fatalf("AppendEntries after Compact: %v", err)
 	}
 
+	s.Close()
 	s2, err := Open(path)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -188,6 +189,7 @@ func TestSnapshotSurvivesTheCompactionThatFollowsIt(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 
+	s.Close()
 	s2, err := Open(path)
 	if err != nil {
 		t.Fatalf("Open: %v", err)

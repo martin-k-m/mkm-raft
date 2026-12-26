@@ -178,6 +178,8 @@ The nightly figures are from the [run of 25 December 2026](https://github.com/ma
 
 The nightly workflow has not always been green. On 22 December 2026 it failed when a test write lost its leader during an election. [docs/BUGS.md](docs/BUGS.md) §8 describes this class of test failure.
 
+On 25 December 2026 a review found that the checker accepted an empty value in answer to a read of a value that was not empty. All results in the table are from before that was fixed. The linearizability tests, the soak and the simulator were run again with the fixed checker on the same day, on a laptop, and found 0 violations. See [docs/BUGS.md](docs/BUGS.md) §30.
+
 CI also runs `gofmt`, `go vet`, a build, a command line smoke test and a short demo.
 
 The checker was later extracted into [lincheck](lincheck/), which runs the same kind of search against other systems, such as etcd, Consul and Redis. Its `RESULTS-*.md` files record those runs.

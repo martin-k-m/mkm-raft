@@ -192,3 +192,25 @@ func TestInDoubtWriteCannotExplainAReadThatPrecededIt(t *testing.T) {
 		t.Fatal("an in-doubt write must not be usable to explain a read that finished before the write was even submitted")
 	}
 }
+
+// A put of "a" returned before the read began, so an empty answer has no
+// explanation. A Get of an empty value comes back as nil, and the checker used
+// to take nil for "value not recorded".
+func TestEmptyReadOfANonEmptyValueIsRejected(t *testing.T) {
+	t0 := time.Now()
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	history := func(written string, read []byte) []Op {
+		return []Op{
+			{Key: "k", Type: OpPut, Value: []byte(written), Call: at(0), Return: at(1)},
+			{Key: "k", Type: OpGet, Call: at(2), Return: at(3), ResultFound: true, ResultValue: read},
+		}
+	}
+	for _, empty := range [][]byte{nil, {}} {
+		if CheckKey("k", history("a", empty)).Linearizable {
+			t.Errorf("accepted Get -> %#v after Put a had returned", empty)
+		}
+		if !CheckKey("k", history("", empty)).Linearizable {
+			t.Errorf("rejected Get -> %#v after an empty Put", empty)
+		}
+	}
+}

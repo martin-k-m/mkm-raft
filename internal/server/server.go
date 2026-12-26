@@ -258,13 +258,12 @@ func (s *Server) progress() map[uint64]uint64 {
 
 // New opens (or creates) this node's durable log, recovers its prior state if
 // any, and constructs a Server ready for Serve. It performs no networking.
-func New(cfg Config) (*Server, error) {
+func New(cfg Config) (_ *Server, err error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(cfg.DataDir, fmt.Sprintf("node-%d.log", cfg.ID))
 	var store *storage.Storage
-	var err error
 	if cfg.fs != nil {
 		store, err = storage.OpenFS(cfg.fs, path)
 	} else {
@@ -273,6 +272,11 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			store.Close() // or the log would stay locked
+		}
+	}()
 	snap, err := store.LoadSnapshot()
 	if err != nil {
 		return nil, err

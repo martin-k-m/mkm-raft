@@ -951,6 +951,69 @@ started with itself in `-voters` can receive the log before it is added. Adding 
 afterwards works. A removed node can also stop on the joint entry of a later change,
 and `Status` then keeps showing a joint configuration.
 
+## 30. The checker accepted an empty read of a value that was not empty
+
+A put of "a" returns, and a later read finds the key with an empty value. No single copy of
+the data can answer that. The checker said it was fine: a read whose value was nil matched
+anything, as if nobody had recorded the value. But nil is also what a read of an empty value
+can return, so a store that lost a value and kept its key would have passed. `lincheck` had
+the same line.
+
+This is a bug in the evidence, so every "0 violations" from before it was a little weaker
+than it said.
+
+Found by review on 25 December 2026.
+
+**Fix:** the value always has to match. Pinned by `TestEmptyReadOfANonEmptyValueIsRejected`
+in `internal/checker` and `TestEmptyReadOfANonEmptyValueIsAViolation` in `lincheck`.
+
+Run again with the fixed checker, on a laptop on the same day, 0 violations in all of them:
+
+- Every test in `internal/server` named `TestLinearizability...` except the soak: 25
+  schedules with faults (3,000 operations), 15 with membership changes (2,400), 10 with
+  compaction (1,200) and 40 with a crash during a membership change (6,400).
+- The soak with the nightly's seeds, under `-race`: 199 of 200 schedules, 47,854
+  operations. The other one, seed 70083, could not start because another program on the
+  laptop held its port. It passed when run on other ports.
+- The crash simulator: 200,000 schedules of the main kind, 20,000 each with failing disk
+  operations, with seven machines and with both, and 5,000 with small messages.
+
+The results of other systems in `lincheck/RESULTS-*.md` were not run again. From reading the
+code, they are not affected: the four adapters return an empty slice and not nil for a key
+that exists.
+
+## 31. A second node on the same data directory cut the live log
+
+`quorum serve` opened and recovered the log before it tried to listen. Started twice by
+mistake, the second process failed because the port was taken, but by then it had cut off
+whatever the first was in the middle of writing. The first finished its write past the cut
+and acknowledged it, and the next start could not read it. With another port the second
+process kept running, and both wrote to one file.
+
+Found by review on 25 December 2026.
+
+**Fix:** before anything else is opened, the node takes an exclusive lock on a file beside
+the log, `node-1.log.lock`. A second start fails at once and names the file. The system
+releases the lock when the process ends, also after a crash, so the file can stay. Pinned
+by `internal/storage/lock_test.go`, which CI also runs on Windows.
+
+**Not covered:** the lock is per node id, since each id has a log of its own. It is
+advisory on Linux and macOS, so a program that does not ask for it can still write to the
+log. A network file system may not honour it between machines.
+
+## 32. The command line stored half of a value and said ok
+
+`quorum put -key hello world` stored an empty value, and `quorum put -key h -value hello big
+world` stored "hello". Both printed `ok`. The flag package stops at the first argument that
+is not a flag, and nobody looked at what was left. A missing `-value` was the same as an
+empty one.
+
+Found by review on 25 December 2026.
+
+**Fix:** every subcommand refuses leftover arguments, and `put` needs `-value`. An explicit
+`-value ""` still stores an empty value. Pinned by `TestLeftoverArgumentsAreRejected` and
+`TestPutNeedsAValue` in `cmd/quorum/main_test.go`.
+
 ## 33. A membership change to unknown nodes stopped the cluster for good
 
 `quorum members -voters=4,5,6` on a cluster of nodes 1, 2 and 3, started without
