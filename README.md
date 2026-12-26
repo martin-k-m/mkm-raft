@@ -162,7 +162,7 @@ The design and the choices with a real alternative are in [docs/DESIGN.md](docs/
 
 | Test | Result on `ed39f3b` | When it runs |
 |---|---|---|
-| `go test ./... -race` | 184 top-level tests pass, 0 fail. 9 more are skipped, most because they need a flag | Every pull request and push to main |
+| `go test ./... -race` | 195 top-level tests pass, 0 fail, counted on `c27749a`. 9 more are skipped, most because they need a flag | Every pull request and push to main |
 | 3 nodes, one cut off mid-run | 25 schedules, 3,000 operations, 0 violations | Every pull request and push to main |
 | Membership changes during a partition | 15 schedules, 2,400 operations, 0 violations | Every pull request and push to main |
 | Log compaction on | 10 schedules, 1,200 operations, 0 violations | Every pull request and push to main |
