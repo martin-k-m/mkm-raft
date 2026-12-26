@@ -258,6 +258,7 @@ Found by test passes and reviews on 24 December 2026. Still open on `main`. They
 ## Limits
 
 - Single-key operations only. No transactions and no sharding: one Raft group, one keyspace.
+- The lock that keeps a second node off a data directory needs `flock`, or Windows. On Solaris, AIX, Plan 9 and other systems without it, a second node on the same directory is not refused, so acknowledged writes can be lost there.
 - Every `get` waits for one round trip to a majority. There is no lease read and no follower read.
 - Replication is not pipelined.
 - The peer protocol is `net/rpc` over plain TCP with no TLS and no authentication. Run it only on a network you control. See [SECURITY.md](SECURITY.md).
