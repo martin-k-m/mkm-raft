@@ -163,6 +163,8 @@ UNIT_TEST_ONLY = {
     "read during a membership change asks only the new voters",
     # Rare since nodes ask before an election: it no longer showed in 5,000 schedules.
     "newer candidate ignored by a node with an old configuration",
+    # Rare: 12 to 16 of 60,000 schedules see it, so a run of 5,000 can miss it.
+    "installed snapshot acknowledged as the whole log",
     # The simulator saw it once in 200,000 schedules.
     "long conflicting tail backed up one entry at a time",
     # Rare: one seed in 5,000 sees it.
