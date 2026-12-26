@@ -105,7 +105,22 @@ func TestStopAndRestartTheLeader(t *testing.T) {
 func TestAFollowerNamesTheLeader(t *testing.T) {
 	agents := threeAgents(t)
 	put(t, agents, "a", "1")
-	leader := leaderOf(agents).State().ID
+	// A write needs only the leader and one follower, so the other follower may
+	// not have heard from the leader yet. Wait until every node names it.
+	var leader uint64
+	waitFor(t, "every node to name the leader", func() bool {
+		l := leaderOf(agents)
+		if l == nil {
+			return false
+		}
+		leader = l.State().ID
+		for _, a := range agents {
+			if a.State().Leader != leader {
+				return false
+			}
+		}
+		return true
+	})
 	for _, a := range agents {
 		if a.State().ID == leader {
 			continue
