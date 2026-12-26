@@ -70,6 +70,9 @@ milestones are done, and they ship together as 0.1.0.
   the cluster for good. It is now refused. See [docs/BUGS.md](docs/BUGS.md) §33.
 - Recovery cut everything after a damaged record from the log and said nothing. It now
   logs how much, and saves the bytes beside the log. See [docs/BUGS.md](docs/BUGS.md) §34.
+- A connection for large messages that went dead without closing kept a follower behind
+  for ever. It is now given up after a time that grows with the size of the message. See
+  [docs/BUGS.md](docs/BUGS.md) §35.
 
 ### Added
 

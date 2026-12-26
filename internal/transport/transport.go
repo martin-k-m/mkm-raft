@@ -49,6 +49,8 @@ type Sender struct {
 	// is a real fault-injection tool for exercising the wire path, not a
 	// reproducible one like internal/testsim.
 	dropRate float64
+
+	answerTimeout time.Duration
 }
 
 // linkKey: large messages get a connection of their own, because they would
@@ -73,22 +75,25 @@ type link struct {
 	// is paused or cut off answers none of them, and each holds its entries.
 	unanswered int
 	onItsWay   map[cargo]bool // large messages among them
+	bytes      int            // and how much data all of them carry
 }
 
 const (
 	maxUnanswered = 256
 	dialTimeout   = 5 * time.Second
 	// answerTimeout is for a connection that has gone silent. A peer answers as
-	// soon as the message is queued there. It does not apply to large messages, which
-	// may take long just to send.
+	// soon as the message is queued there. A large message may take long just to
+	// send, so it gets as much longer as the data on its connection needs at
+	// slowestLink bytes per second.
 	answerTimeout = 10 * time.Second
+	slowestLink   = 64 << 10
 )
 
 // NewSender builds a Sender with no known addresses; call SetAddrs before
 // the first Send, or messages to unknown peers are silently dropped (the
 // same fate as a dial failure — Raft's retry behavior covers it).
 func NewSender() *Sender {
-	return &Sender{addrs: map[uint64]string{}, links: map[linkKey]*link{}, blocked: map[uint64]bool{}}
+	return &Sender{addrs: map[uint64]string{}, links: map[linkKey]*link{}, blocked: map[uint64]bool{}, answerTimeout: answerTimeout}
 }
 
 // SetAddrs replaces the full peer id -> address table.
@@ -105,6 +110,14 @@ func (s *Sender) SetDropRate(rate float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dropRate = rate
+}
+
+// SetAnswerTimeout replaces the default of answerTimeout for future sends. Tests
+// use it to see a silent connection given up without waiting that long.
+func (s *Sender) SetAnswerTimeout(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answerTimeout = d
 }
 
 // Block makes every future Send to id a no-op — as if the wire to that peer
@@ -167,6 +180,7 @@ func (s *Sender) Send(msg raft.Message) {
 		return
 	}
 	l.unanswered++
+	l.bytes += msg.Size()
 	if key.bulk {
 		l.onItsWay[load] = true
 	}
@@ -174,6 +188,7 @@ func (s *Sender) Send(msg raft.Message) {
 		s.deliver(l, addr, msg)
 		s.mu.Lock()
 		l.unanswered--
+		l.bytes -= msg.Size()
 		if key.bulk {
 			delete(l.onItsWay, load)
 		}
@@ -186,16 +201,24 @@ func (s *Sender) deliver(l *link, addr string, msg raft.Message) {
 	if c == nil {
 		return
 	}
-	if !msg.Bulk() {
-		silent := time.AfterFunc(answerTimeout, func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if l.c == c {
-				s.hangUp(msg.To)
-			}
-		})
-		defer silent.Stop()
+	s.mu.Lock()
+	limit := s.answerTimeout
+	if msg.Bulk() {
+		limit += time.Duration(l.bytes) * time.Second / slowestLink
 	}
+	s.mu.Unlock()
+	silent := time.AfterFunc(limit, func() {
+		if msg.Bulk() {
+			c.Close() // the other connection may be fine
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if l.c == c {
+			s.hangUp(msg.To)
+		}
+	})
+	defer silent.Stop()
 	var ack bool
 	if err := c.Call("Node.Step", msg, &ack); err != nil {
 		// Only this connection: another message may have replaced it already.

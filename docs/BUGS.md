@@ -989,6 +989,26 @@ lost. A crash can only leave part of the last write to cut. A warning about more
 means the file was damaged: stop that node and bring it back under a new id with an empty
 disk. Nothing deletes the saved files.
 
+## 35. One dead connection kept a follower behind for ever
+
+Large messages have a connection of their own (§24). A connection can go dead without
+being closed, when a NAT or firewall forgets it. Small messages had a timeout for that
+(§25) and large ones had none, because they may take long just to send. A second copy of a
+large message still on its way is dropped (§26), so the leader waited for the first one,
+sent nothing in its place, and the follower got heartbeats and no entries. In the test it
+was still behind after 60 seconds. With the other follower down as well, nothing committed.
+
+Found by review on 25 December 2026.
+
+**Fix:** a large message gets 10 seconds, plus the time that the data waiting on its
+connection needs at 64 KB/s. Then that connection is closed, and the next heartbeat sends the
+message again over a new one. Pinned by `internal/server/stuck_connection_test.go` and
+`internal/transport/transport_test.go`, which use a shorter timeout.
+
+**Not covered:** a dead connection is noticed late when the message is large: after about 26
+seconds for 1 MB, and 27 minutes for a snapshot of 100 MB. On a link slower than 64 KB/s a
+large snapshot is given up before it has arrived, every time.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability
