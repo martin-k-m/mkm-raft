@@ -1001,6 +1001,19 @@ by `internal/storage/lock_test.go`, which CI also runs on Windows.
 advisory on Linux and macOS, so a program that does not ask for it can still write to the
 log. A network file system may not honour it between machines.
 
+## 32. The command line stored half of a value and said ok
+
+`quorum put -key hello world` stored an empty value, and `quorum put -key h -value hello big
+world` stored "hello". Both printed `ok`. The flag package stops at the first argument that
+is not a flag, and nobody looked at what was left. A missing `-value` was the same as an
+empty one.
+
+Found by review on 25 December 2026.
+
+**Fix:** every subcommand refuses leftover arguments, and `put` needs `-value`. An explicit
+`-value ""` still stores an empty value. Pinned by `TestLeftoverArgumentsAreRejected` and
+`TestPutNeedsAValue` in `cmd/quorum/main_test.go`.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability
