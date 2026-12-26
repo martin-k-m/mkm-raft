@@ -12,7 +12,10 @@ import (
 	"flag"
 	"fmt"
 	"hash/fnv"
+	"io"
+	"log"
 	"math/rand"
+	"os"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -966,6 +969,9 @@ func simSchedules(t *testing.T, seedCount int, setup func(*sim)) {
 	)
 	// Schedules allocate a lot and keep almost nothing, so collect less often.
 	defer debug.SetGCPercent(debug.SetGCPercent(400))
+	// Recovery reports every torn record, and here there are a great many.
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(os.Stderr)
 
 	// Only the result of each schedule is kept: a long run would not fit in
 	// memory otherwise.

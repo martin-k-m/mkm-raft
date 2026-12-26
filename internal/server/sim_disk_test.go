@@ -109,6 +109,8 @@ func stepName(op, name string) string {
 		return "log rewrite " + op
 	case strings.HasSuffix(name, ".log"):
 		return "log " + op
+	case strings.Contains(name, ".log.cut-"):
+		return "cut bytes " + op
 	default:
 		return op
 	}

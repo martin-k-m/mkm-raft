@@ -968,6 +968,27 @@ node. Pinned by `TestVotersWithoutAnAddressAreRejected` in
 which a majority is down still stops the cluster until they start. The leader also cannot
 check the address lists of the other nodes.
 
+## 34. One damaged byte dropped the rest of the log without a word
+
+Recovery stops at the first record that is short or fails its checksum, and cuts the
+file there. After a crash that is the end of the last write. A flipped byte near the
+start of the log looks the same, and there it took every later record along. The node
+started as if nothing had happened, and the bytes were gone.
+
+Found by review on 25 December 2026.
+
+**Fix:** the node still starts, but it logs a warning with the number of bytes it cut, and
+first saves them in a file beside the log, `node-1.log.cut-<offset>-<checksum>`. If they
+cannot be saved, for example on a full disk, the warning says so and the node starts
+anyway, because a crash in the middle of a write must not stop a restart. Pinned by
+`internal/storage/cut_test.go`.
+
+**Not covered:** the node starts without the entries it lost, and has forgotten any vote
+recorded among them. If a majority needs what it once acknowledged, committed data can be
+lost. A crash can only leave part of the last write to cut. A warning about more than that
+means the file was damaged: stop that node and bring it back under a new id with an empty
+disk. Nothing deletes the saved files.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability

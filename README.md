@@ -246,12 +246,13 @@ Method and full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Run them with 
 
 ## Open bugs
 
-Found by test passes and reviews on 24 December 2026. Still open on `main`. They were found on a simulated disk or network, or over local sockets, not on failing hardware.
+Found by test passes and reviews on 24 and 25 December 2026. Still open on `main`. They were found on a simulated disk or network, or over local sockets, not on failing hardware.
 
 | Bug | State |
 |---|---|
 | A node that rejoins with an empty disk under its old id can overwrite committed entries | Use a new id. The code cannot check this |
 | Recovery rewrites the log in place. A drive that destroys a sector when power fails mid-write can lose acknowledged entries | Open. Shown on a model of such a drive |
+| A damaged byte in the middle of a log makes recovery drop every record after it, acknowledged ones too | The node still starts. It logs a warning with the number of bytes and saves them beside the log ([docs/BUGS.md](docs/BUGS.md) §34) |
 
 ## Limits
 
