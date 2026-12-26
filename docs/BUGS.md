@@ -982,6 +982,25 @@ The results of other systems in `lincheck/RESULTS-*.md` were not run again. From
 code, they are not affected: the four adapters return an empty slice and not nil for a key
 that exists.
 
+## 31. A second node on the same data directory cut the live log
+
+`quorum serve` opened and recovered the log before it tried to listen. Started twice by
+mistake, the second process failed because the port was taken, but by then it had cut off
+whatever the first was in the middle of writing. The first finished its write past the cut
+and acknowledged it, and the next start could not read it. With another port the second
+process kept running, and both wrote to one file.
+
+Found by review on 25 December 2026.
+
+**Fix:** before anything else is opened, the node takes an exclusive lock on a file beside
+the log, `node-1.log.lock`. A second start fails at once and names the file. The system
+releases the lock when the process ends, also after a crash, so the file can stay. Pinned
+by `internal/storage/lock_test.go`, which CI also runs on Windows.
+
+**Not covered:** the lock is per node id, since each id has a log of its own. It is
+advisory on Linux and macOS, so a program that does not ask for it can still write to the
+log. A network file system may not honour it between machines.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability

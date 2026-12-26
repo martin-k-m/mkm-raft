@@ -27,6 +27,8 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
+- A second `quorum serve` on a data directory in use cut the log of the running node and
+  could lose acknowledged writes. It is now refused. See [docs/BUGS.md](docs/BUGS.md) §31.
 - The linearizability checker, here and in `lincheck`, accepted an empty value as the
   answer to any read of a key that exists. See [docs/BUGS.md](docs/BUGS.md) §30.
 - A node that was cut off while it was removed never learned of it. It kept asking for
