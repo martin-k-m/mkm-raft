@@ -3,24 +3,43 @@ package node
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/martin-k-m/quorum/internal/server"
 )
 
+// lastPort counts up through 22000 to 31999, which is below the ports that Linux,
+// macOS and Windows hand to outgoing connections by default. It starts at a
+// random place so that two runs at once rarely meet.
+var lastPort = func() *atomic.Uint32 {
+	n := new(atomic.Uint32)
+	n.Store(rand.Uint32() % 10000)
+	return n
+}()
+
+// freeAddr returns a loopback address nobody is listening on. The port is not
+// held, so it must not be one that a node's own dial can be given before its
+// server listens, or while it is stopped.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		addr := fmt.Sprintf("127.0.0.1:%d", 22000+lastPort.Add(1)%10000)
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue
+		}
+		l.Close()
+		return addr
 	}
-	defer l.Close()
-	return l.Addr().String()
+	t.Fatal("no free port")
+	return ""
 }
 
 // threeAgents is a real three-node cluster: real sockets, real files.
