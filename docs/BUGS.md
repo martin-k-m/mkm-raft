@@ -11,7 +11,7 @@ rather than in the store. None of those eight was caught by reading the code. §
 described in [EXPLAIN.md](../EXPLAIN.md). §9 was first spotted by reading the
 snapshot code. §15 to §19 came from a review that read the code against the
 simulator and looked for what the simulator could not see. §20 came from one
-slow run of the demo in CI.
+slow run of the demo in CI. §30 onward were found by review on 25 December 2026.
 
 **A note on commit hashes.** `quorum` is committed one milestone at a time,
 so a bug found while building a milestone and fixed before that milestone
@@ -950,6 +950,37 @@ Two side effects. The leader answers any node that is not a member, so a new nod
 started with itself in `-voters` can receive the log before it is added. Adding it
 afterwards works. A removed node can also stop on the joint entry of a later change,
 and `Status` then keeps showing a joint configuration.
+
+## 30. The checker accepted an empty read of a value that was not empty
+
+A put of "a" returns, and a later read finds the key with an empty value. No single copy of
+the data can answer that. The checker said it was fine: a read whose value was nil matched
+anything, as if nobody had recorded the value. But nil is also what a read of an empty value
+can return, so a store that lost a value and kept its key would have passed. `lincheck` had
+the same line.
+
+This is a bug in the evidence, so every "0 violations" from before it was a little weaker
+than it said.
+
+Found by review on 25 December 2026.
+
+**Fix:** the value always has to match. Pinned by `TestEmptyReadOfANonEmptyValueIsRejected`
+in `internal/checker` and `TestEmptyReadOfANonEmptyValueIsAViolation` in `lincheck`.
+
+Run again with the fixed checker, on a laptop on the same day, 0 violations in all of them:
+
+- Every test in `internal/server` named `TestLinearizability...` except the soak: 25
+  schedules with faults (3,000 operations), 15 with membership changes (2,400), 10 with
+  compaction (1,200) and 40 with a crash during a membership change (6,400).
+- The soak with the nightly's seeds, under `-race`: 199 of 200 schedules, 47,854
+  operations. The other one, seed 70083, could not start because another program on the
+  laptop held its port. It passed when run on other ports.
+- The crash simulator: 200,000 schedules of the main kind, 20,000 each with failing disk
+  operations, with seven machines and with both, and 5,000 with small messages.
+
+The results of other systems in `lincheck/RESULTS-*.md` were not run again. From reading the
+code, they are not affected: the four adapters return an empty slice and not nil for a key
+that exists.
 
 ## What has not been found
 

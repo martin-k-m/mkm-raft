@@ -74,7 +74,7 @@ func apply(s register, op Op) (next register, ok bool) {
 		if op.ResultFound != s.exists {
 			return s, false
 		}
-		if s.exists && op.ResultValue != nil && string(op.ResultValue) != s.value {
+		if s.exists && string(op.ResultValue) != s.value {
 			return s, false
 		}
 		return s, true

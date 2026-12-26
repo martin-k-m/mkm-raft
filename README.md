@@ -178,6 +178,8 @@ The nightly figures are from the [run of 25 December 2026](https://github.com/ma
 
 The nightly workflow has not always been green. On 22 December 2026 it failed when a test write lost its leader during an election. [docs/BUGS.md](docs/BUGS.md) §8 describes this class of test failure.
 
+On 25 December 2026 a review found that the checker accepted an empty value in answer to a read of a value that was not empty. All results in the table are from before that was fixed. The linearizability tests, the soak and the simulator were run again with the fixed checker on the same day, on a laptop, and found 0 violations. See [docs/BUGS.md](docs/BUGS.md) §30.
+
 CI also runs `gofmt`, `go vet`, a build, a command line smoke test and a short demo.
 
 The checker was later extracted into [lincheck](lincheck/), which runs the same kind of search against other systems, such as etcd, Consul and Redis. Its `RESULTS-*.md` files record those runs.
@@ -190,7 +192,7 @@ The hard part was making "linearizable" something a test can fail. Building the 
 2. **Stale reads.** A leader cut off from the majority kept answering reads from old data. A read now waits until a majority confirms, after the read arrived, that the leader still leads.
 3. **A lost write reported as success.** Waiting callers were keyed only by log index, and Raft reuses indices. Each waiting call now remembers its term too.
 
-[docs/BUGS.md](docs/BUGS.md) has 29 write-ups with the cause and how each was caught. Some are bugs in the store. Others are mistakes in the checker and the tests, which matter because they decide what a green run means.
+[docs/BUGS.md](docs/BUGS.md) has a write-up of each bug with the cause and how it was caught. Some are bugs in the store. Others are mistakes in the checker and the tests, which matter because they decide what a green run means.
 
 <details>
 <summary>The seven milestones, all done</summary>
@@ -272,7 +274,7 @@ Found by test passes and reviews on 24 December 2026. Still open on `main`. They
 - A node that lost its disk must come back under a new id. Under its old id it has forgotten its votes and entries, and together with a node that was cut off all along it can overwrite committed entries. Nothing in the code checks this.
 - The crash simulator's disk is a model of what POSIX promises, with reads, writes, fsyncs and renames that can also fail. It does not model bit rot, and it replaces the network layer. On Windows, directories cannot be fsynced: renames ask the system to write them through instead, and the name of a newly created log file or data directory is not explicitly made durable. No real power cut was tested.
 - The evidence for linearizability is many checked random histories, not a proof. It means no violation has been found, not that none exists.
-- The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 to §29, which v0.1.0 does not have.
+- The latest release is [v0.1.0](https://github.com/martin-k-m/mkm-raft/releases/tag/v0.1.0). Since then `main` has gained the dashboard and the fixes in [docs/BUGS.md](docs/BUGS.md) §9 onward, which v0.1.0 does not have.
 
 ## Related
 
