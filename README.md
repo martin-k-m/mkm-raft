@@ -248,18 +248,20 @@ Method and full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Run them with 
 
 ## Open bugs
 
-Found by test passes and reviews on 24 December 2026. Still open on `main`. They were found on a simulated disk or network, or over local sockets, not on failing hardware.
+Found by test passes and reviews on 24 and 25 December 2026. Still open on `main`. They were found on a simulated disk or network, or over local sockets, not on failing hardware.
 
 | Bug | State |
 |---|---|
 | A node that rejoins with an empty disk under its old id can overwrite committed entries | Use a new id. The code cannot check this |
 | Recovery rewrites the log in place. A drive that destroys a sector when power fails mid-write can lose acknowledged entries | Open. Shown on a model of such a drive |
+| A damaged byte in the middle of a log makes recovery drop every record after it, acknowledged ones too | The node still starts. It logs a warning with the number of bytes and saves them beside the log ([docs/BUGS.md](docs/BUGS.md) §34) |
 
 ## Limits
 
 - Single-key operations only. No transactions and no sharding: one Raft group, one keyspace.
 - Every `get` waits for one round trip to a majority. There is no lease read and no follower read.
 - Replication is not pipelined.
+- A membership change needs a majority of the new voters to be running. The leader refuses a voter it has no address for, but not one that is down, and until a majority of them starts, nothing commits.
 - The peer protocol is `net/rpc` over plain TCP with no TLS and no authentication. Run it only on a network you control. See [SECURITY.md](SECURITY.md).
 - A write sent to a leader that then loses its majority waits until that node hears from the cluster again or stops. A read is refused once the leader steps down, after one to two election timeouts. The command line does not set a timeout.
 - Writes may stop during a rolling upgrade from a version without pre-vote. Such a node does not ignore a pre-vote: it moves to the higher term first, then does not answer. While a majority runs the old version, an upgraded node cannot be elected, and even one old node can block a three node cluster while the third node is down.
@@ -268,7 +270,7 @@ Found by test passes and reviews on 24 December 2026. Still open on `main`. They
 - There are no client session IDs. After a timeout or an error, a `put` or `delete` may or may not have happened, and sending it again can overwrite a newer write.
 - A leader that hears from no majority for one to two election timeouts steps down, so a very bad network leaves it without a leader more of the time than before: with three nodes from about 40% of messages lost, with five from about 50%. See [docs/DECISIONS.md](docs/DECISIONS.md) §10.
 - Log compaction is off by default. Without `-snapshot-threshold`, the log grows without bound and a restart replays all of it.
-- A snapshot travels to a follower in one message. Log entries travel in pieces of at most 1 MB, one at a time.
+- A snapshot travels to a follower in one message. Log entries travel in pieces of at most 1 MB, one at a time. A large message is given up and sent again after 10 seconds plus its size at 64 KB/s, so a large snapshot cannot cross a slower link, and a connection that dies during one is noticed only then.
 - The election timeout has to be several times the slowest disk sync, since a vote takes a few of them. With timeouts of 100 to 200 ms and syncs slowed to 60 ms, a test cluster kept holding elections. The default is 1 to 2 seconds.
 - A node removed from the cluster that misses the news hears it when it next asks the leader for a vote. It does not hear if it cannot reach the leader, does not know the leader because that was added later, runs a version without pre-vote, last heard that it or the current leader was a learner, was wiped and restarted under its old id, or is in a newer term than the leader. Then the others ignore it, and a request already waiting on it can wait until it stops.
 - A node that lost its disk must come back under a new id. Under its old id it has forgotten its votes and entries, and together with a node that was cut off all along it can overwrite committed entries. Nothing in the code checks this.

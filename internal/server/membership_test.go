@@ -1,8 +1,10 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"math/rand"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -451,4 +453,48 @@ func TestLinearizabilityAcrossMembershipChanges(t *testing.T) {
 	}
 	t.Logf("%d membership-change schedules checked (seeds %d-%d), %d operations (%d in doubt), %d linearizability violations found",
 		schedules, seedBase, seedBase+schedules-1, totalOps, inDoubt, violations)
+}
+
+// A change to nodes the leader has no address for can never finish: it needs a
+// majority of the new voters, and no message reaches them. It used to be accepted,
+// and then nothing committed any more, including a change back.
+func TestVotersWithoutAnAddressAreRejected(t *testing.T) {
+	servers := clusterWith(t, []uint64{1, 2, 3}, []uint64{1, 2, 3}, 19480)
+	leader := awaitLeader(t, servers, 5*time.Second)
+	propose := func(value string) error {
+		done := make(chan error, 1)
+		go func() {
+			ok, _, err := leader.Propose(fsm.EncodePut([]byte("k"), []byte(value)))
+			if err == nil && !ok {
+				err = errNotLeader
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(3 * time.Second):
+			return errors.New("no answer in 3 s")
+		}
+	}
+	if err := propose("before"); err != nil {
+		t.Fatalf("write before the change: %v", err)
+	}
+
+	answer := make(chan error, 1)
+	go func() {
+		_, _, err := leader.ChangeMembership([]uint64{4, 5, 6})
+		answer <- err
+	}()
+	select {
+	case err := <-answer:
+		if err == nil || !strings.Contains(err.Error(), "no address for node 4") {
+			t.Errorf("change to 4, 5, 6: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("the change had no answer after 3 s")
+	}
+	if err := propose("after"); err != nil {
+		t.Errorf("write after the change: %v", err)
+	}
 }

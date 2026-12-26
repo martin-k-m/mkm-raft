@@ -196,12 +196,18 @@ const bulkBytes = 64 << 10
 // Bulk reports whether m is large enough to hold up other messages behind it. The
 // leader has one such message on its way to a follower at a time, and the
 // transport gives them a connection of their own.
-func (m Message) Bulk() bool {
+func (m Message) Bulk() bool { return m.Type == MsgSnap || m.Size() > bulkBytes }
+
+// Size is how many bytes of data m carries.
+func (m Message) Size() int {
 	size := 0
 	for _, e := range m.Entries {
 		size += len(e.Data)
 	}
-	return m.Type == MsgSnap || size > bulkBytes
+	if m.Snap != nil {
+		size += len(m.Snap.Data)
+	}
+	return size
 }
 
 // Snapshot is a state machine's contents as of Index, plus everything a

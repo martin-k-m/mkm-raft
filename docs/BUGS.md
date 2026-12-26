@@ -1014,6 +1014,64 @@ Found by review on 25 December 2026.
 `-value ""` still stores an empty value. Pinned by `TestLeftoverArgumentsAreRejected` and
 `TestPutNeedsAValue` in `cmd/quorum/main_test.go`.
 
+## 33. A membership change to unknown nodes stopped the cluster for good
+
+`quorum members -voters=4,5,6` on a cluster of nodes 1, 2 and 3, started without
+addresses for 4, 5 and 6, was accepted. The joint configuration counts as soon as it is
+in the log, and it needs a majority of 4, 5 and 6, which no message can reach. It never
+committed. No write did after it, and neither could a change back.
+
+Found by review on 25 December 2026.
+
+**Fix:** the leader refuses a voter that is not in its own address list, and names the
+node. Pinned by `TestVotersWithoutAnAddressAreRejected` in
+`internal/server/membership_test.go`.
+
+**Not covered:** nodes that have an address and are not running. A change to a set in
+which a majority is down still stops the cluster until they start. The leader also cannot
+check the address lists of the other nodes.
+
+## 34. One damaged byte dropped the rest of the log without a word
+
+Recovery stops at the first record that is short or fails its checksum, and cuts the
+file there. After a crash that is the end of the last write. A flipped byte near the
+start of the log looks the same, and there it took every later record along. The node
+started as if nothing had happened, and the bytes were gone.
+
+Found by review on 25 December 2026.
+
+**Fix:** the node still starts, but it logs a warning with the number of bytes it cut, and
+first saves them in a file beside the log, `node-1.log.cut-<offset>-<checksum>`. If they
+cannot be saved, for example on a full disk, the warning says so and the node starts
+anyway, because a crash in the middle of a write must not stop a restart. Pinned by
+`internal/storage/cut_test.go`.
+
+**Not covered:** the node starts without the entries it lost, and has forgotten any vote
+recorded among them. If a majority needs what it once acknowledged, committed data can be
+lost. A crash can only leave part of the last write to cut. A warning about more than that
+means the file was damaged: stop that node and bring it back under a new id with an empty
+disk. Nothing deletes the saved files.
+
+## 35. One dead connection kept a follower behind for ever
+
+Large messages have a connection of their own (§24). A connection can go dead without
+being closed, when a NAT or firewall forgets it. Small messages had a timeout for that
+(§25) and large ones had none, because they may take long just to send. A second copy of a
+large message still on its way is dropped (§26), so the leader waited for the first one,
+sent nothing in its place, and the follower got heartbeats and no entries. In the test it
+was still behind after 60 seconds. With the other follower down as well, nothing committed.
+
+Found by review on 25 December 2026.
+
+**Fix:** a large message gets 10 seconds, plus the time that the data waiting on its
+connection needs at 64 KB/s. Then that connection is closed, and the next heartbeat sends the
+message again over a new one. Pinned by `internal/server/stuck_connection_test.go` and
+`internal/transport/transport_test.go`, which use a shorter timeout.
+
+**Not covered:** a dead connection is noticed late when the message is large: after about 26
+seconds for 1 MB, and 27 minutes for a snapshot of 100 MB. On a link slower than 64 KB/s a
+large snapshot is given up before it has arrived, every time.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability

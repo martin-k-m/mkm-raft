@@ -23,6 +23,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"log"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -109,7 +110,8 @@ func (s *Storage) SlowestSync() time.Duration { return time.Duration(s.slowest.S
 // torn or corrupt trailing record left by a crash mid-write, and positions
 // the file to append after the last good record. It returns the most
 // recently persisted term and vote (the zero value of each if none was ever
-// saved) and the log as of the last good record — a truncate record removes
+// saved) and the log as of the last good record. What it drops is kept in a file
+// beside the log; see keepCut. A truncate record removes
 // entries from the in-progress result exactly as it did live, so the return
 // value reflects the log's final state, not its full history.
 func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error) {
@@ -149,7 +151,7 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 			return 0, 0, nil, fmt.Errorf("storage: read log at offset %d: %w", pos+8, err)
 		}
 		if crc32.ChecksumIEEE(payload) != wantCRC {
-			break // corrupt tail
+			break // corrupt tail, or damage further up
 		}
 
 		rec, decErr := decode(payload)
@@ -184,6 +186,7 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 		return 0, 0, nil, err
 	}
 	if pos < size {
+		s.keepCut(pos, size)
 		if err := s.f.Truncate(pos); err != nil {
 			return 0, 0, nil, fmt.Errorf("storage: truncate torn tail: %w", err)
 		}
@@ -192,6 +195,46 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 		return 0, 0, nil, fmt.Errorf("storage: fsync recovered log: %w", err)
 	}
 	return term, vote, entries, nil
+}
+
+// keepCut saves what Recover is about to cut off to a file beside the log, and
+// says so. A crash can only leave part of the last write there, but a damaged
+// record further up looks the same and takes every record after it along.
+//
+// It does not stop the start: after a crash on a full disk there is no room for
+// the file. The name comes from the bytes, so a crash in here and a new start
+// write the same file again, and a later cut does not replace it.
+func (s *Storage) keepCut(pos, size int64) {
+	name, err := s.saveCut(pos, size)
+	if err != nil {
+		log.Printf("storage: WARNING: %s has a damaged or unfinished record at byte %d: cut %d bytes from there to the end, which could not be saved: %v", s.path, pos, size-pos, err)
+		return
+	}
+	log.Printf("storage: WARNING: %s has a damaged or unfinished record at byte %d: cut %d bytes from there to the end, saved in %s", s.path, pos, size-pos, name)
+}
+
+func (s *Storage) saveCut(pos, size int64) (name string, err error) {
+	b := make([]byte, size-pos)
+	if _, err := s.f.ReadAt(b, pos); err != nil {
+		return "", err
+	}
+	name = fmt.Sprintf("%s.cut-%d-%08x", s.path, pos, crc32.ChecksumIEEE(b))
+	f, err := s.fs.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY)
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(b); err != nil {
+		giveBack(f)
+		return "", err
+	}
+	if err := f.Sync(); err != nil {
+		giveBack(f)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	return name, s.fs.SyncDir(filepath.Dir(s.path))
 }
 
 func (s *Storage) flushRewrite(b *[]byte) error {

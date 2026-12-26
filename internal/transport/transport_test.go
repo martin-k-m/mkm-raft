@@ -79,3 +79,66 @@ func TestConcurrentSendsShareOneConnection(t *testing.T) {
 	}
 
 }
+
+func large() raft.Message {
+	return raft.Message{Type: raft.MsgApp, To: 2, Entries: []raft.Entry{{Data: make([]byte, 70<<10)}}}
+}
+
+// A connection can go dead without being closed. The one for large messages had
+// no timeout, and a copy of a message still on its way is not sent, so the peer
+// never got another one.
+func TestASilentConnectionForLargeMessagesIsReplaced(t *testing.T) {
+	srv, n := rpc.NewServer(), &node{}
+	if err := srv.RegisterName("Node", n); err != nil {
+		t.Fatal(err)
+	}
+	var conns atomic.Int64
+	done := make(chan struct{})
+	defer close(done)
+	addr := listen(t, func(c net.Conn) {
+		if conns.Add(1) == 1 {
+			<-done // the dead one: open, and carries nothing
+			c.Close()
+			return
+		}
+		srv.ServeConn(c)
+	})
+	s := NewSender()
+	defer s.Close()
+	s.SetAnswerTimeout(100 * time.Millisecond)
+	s.SetAddrs(map[uint64]string{2: addr})
+	for end := time.Now().Add(10 * time.Second); n.got.Load() == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("nothing arrived in 10 s, over %d connection(s)", conns.Load())
+		}
+		s.Send(large()) // the leader sends it again on every heartbeat
+	}
+}
+
+type slowNode struct{ node }
+
+func (n *slowNode) Step(m raft.Message, ack *bool) error {
+	time.Sleep(500 * time.Millisecond)
+	return n.node.Step(m, ack)
+}
+
+// A large message may take longer than a small one, or a slow link would never
+// get one across.
+func TestALargeMessageIsGivenTimeForItsSize(t *testing.T) {
+	srv, n := rpc.NewServer(), &slowNode{}
+	if err := srv.RegisterName("Node", n); err != nil {
+		t.Fatal(err)
+	}
+	var conns atomic.Int64
+	addr := listen(t, func(c net.Conn) { conns.Add(1); srv.ServeConn(c) })
+	s := NewSender()
+	defer s.Close()
+	s.SetAnswerTimeout(50 * time.Millisecond)
+	s.SetAddrs(map[uint64]string{2: addr})
+	for end := time.Now().Add(700 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		s.Send(large())
+	}
+	if n.got.Load() == 0 || conns.Load() != 1 {
+		t.Fatalf("%d messages arrived over %d connections, want one connection", n.got.Load(), conns.Load())
+	}
+}
