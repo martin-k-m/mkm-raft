@@ -88,7 +88,9 @@ func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error
 		if e.Index <= fromIndex {
 			continue
 		}
-		buf = append(buf, encodeEntry(e)...)
+		// Every entry here counts as the start of a write: the file only becomes
+		// the log once all of it is synced.
+		buf = append(buf, encodeFirstEntry(e)...)
 	}
 	if _, err := f.Write(buf); err != nil {
 		giveBack(f)

@@ -19,7 +19,8 @@ import (
 // operations. What survives is only what POSIX promises.
 //
 //   - Bytes written to a file but not fsynced may be lost, or only partly kept.
-//     The file may also have grown without the bytes arriving, and read as zeros.
+//     The file may also have grown without some of the bytes arriving, and read as
+//     zeros there, also with later bytes of the same write in place.
 //   - A file created or renamed but whose directory was not fsynced may not be
 //     there, or may still have its old name. Any of those changes may persist
 //     without the others, except that changes to one name stay in order.
@@ -169,7 +170,8 @@ func (d *simDisk) reboot() {
 			keep := len(n.synced) + d.rng.Intn(len(n.data)-len(n.synced)+1)
 			n.data = slices.Clone(n.data[:keep])
 			if grown := keep - len(n.synced); grown > 0 && d.rng.Intn(4) == 0 {
-				clear(n.data[len(n.synced)+d.rng.Intn(grown):])
+				hole := n.data[len(n.synced)+d.rng.Intn(grown):]
+				clear(hole[:1+d.rng.Intn(len(hole))])
 			}
 		} else if d.rng.Intn(2) == 0 {
 			n.data = append([]byte(nil), n.synced...) // an unsynced truncate undone

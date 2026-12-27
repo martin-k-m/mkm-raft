@@ -75,6 +75,10 @@ BUGS = [
      "return sync(parent)", "return nil"),
     ("recovered log trusted without an fsync", "found", DISK,
      "out.err = f.Sync()", "out.err = nil"),
+    ("log cut at a damaged record although a later write follows", "found", DISK,
+     "if next < 0 {", "if true {"),
+    ("torn write taken for damage", "planted", DISK,
+     "case recState, recTruncate, recFirstEntry:\n\t\tdefault:", "case recState, recTruncate, recFirstEntry, recTypedEntry:\n\t\tdefault:"),
     ("install keeps conflicting log entries", "planted", SNAP,
      "if n.log.matchTerm(s.Index, s.Term) {", "if n.log.has(s.Index) {"),
     ("snapshot index not saved", "planted", DISKSNAP,
@@ -149,6 +153,8 @@ UNIT_TEST_ONLY = {
     "stranger's rejection answered from an impossible index",
     "directory fsync error dropped",
     "new data directory's name not synced",
+    # The simulated disk loses writes. It does not damage what it has kept.
+    "log cut at a damaged record although a later write follows",
     # These two only cost time, and the simulator checks answers, not speed.
     "overtaken acknowledgement takes back a newer one",
     "writes during a snapshot wait for a heartbeat",
