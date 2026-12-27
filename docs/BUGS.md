@@ -1098,14 +1098,12 @@ it is asked to be.
 
 **Not covered:**
 
-- A normal write. A new entry goes right behind the last one, often into the same sector. The
-  same kind of drive can take the last acknowledged entry with it. In the model it did so in
-  200 of 200 runs. `TestAPowerCutDuringAnAppendLosesNothing` shows it, with `-quorum.open`.
-  If that sector holds the number of the node's own disk (a short new log, or one just upgraded),
-  the cut can take the number too (§38). The node then gets a new number, and stops when a node that knows the old one tells it.
 - A start on a disk without room for a second copy still writes in place. If a power cut
   damages the log then, the next start can lose entries or refuse (§37).
 - The drive is a model. No real drive was tested.
+
+This fix left a normal write open: a new entry went right behind the last one, often into the
+same sector, and could take that one with it. §39 closes that.
 
 ## 37. Damage in the middle of a log dropped every entry after it
 
@@ -1124,7 +1122,7 @@ way, names the byte, and leaves the log as it was. To see where a
 write starts, the first entry of each write now has its own record type, 5. One write
 can hold many entries, and a power cut may keep the last of them and lose the first. That
 still counts as a torn write, and the node starts. The simulated disk now does this too.
-Pinned by `internal/storage/cut_test.go`, which damages every byte before the last write.
+Pinned by `internal/storage/cut_test.go`, which damages every byte of the records before the last write.
 
 **What to do with such a node:** restore the file, or replace the node by one with a new id and an
 empty disk. Cutting the file at the named byte makes it start without the entries it lost.
@@ -1183,12 +1181,48 @@ the next start. An older version cannot open a log once this version has written
 - Nodes that run an older version neither send nor check the numbers. The protection is
   complete only when all nodes run this version and have heard from the leader once.
 - Saving a number writes the log to a new file, as a start does (§36), so a power cut then
-  costs nothing. Without room for a second copy the number is appended, and on a drive that
-  destroys the sector it is writing, a power cut then can lose acknowledged entries.
+  costs nothing. Without room for a second copy the number is appended, like any other write (§39).
 - A data directory put back from an old backup has the right number and old contents. That is not
   noticed.
 - If a wiped node reaches a node that never knew the old disk, that node saves the new
   number. The old disk is then refused when it comes back.
+
+## 39. A power cut during a write could take the entry before it
+
+A new entry went right behind the last one, often into the same sector. On a drive that
+destroys the sector it is writing when the power goes, the cut could take the last entry too,
+and that one was acknowledged. In the model it did so in 200 of 200 runs. A vote or the number of the
+node's own disk (§38) in that sector could go the same way.
+
+Known since 24 December 2026. §36 fixed the same thing for a start, and had a test for this that
+failed, run only with `-quorum.open`.
+
+**Fix:** every write now ends with a padding record that fills the file up to a multiple of 4,096
+bytes. So the next write starts in a new block, and nothing that was synced before is written
+again. The size is 4,096 and not 512, because file systems commonly write whole blocks of
+4,096 bytes, and would write the old sectors again with a smaller padding.
+[DECISIONS.md](DECISIONS.md) §11 has the costs and the alternatives.
+
+Pinned by `TestAPowerCutDuringAnAppendLosesNothing`, now without the flag: four kinds of write, sectors
+of 512 and 4,096 bytes, power cut at the write and at the fsync, 200 runs each, nothing lost.
+In half of its schedules without disk errors the crash simulator now also destroys a sector. With the padding
+taken out, both report it (`tools/planted_bugs.py`).
+
+**Old data directories** open as before. The first start copies the log and fills up its end.
+**Going back** to an older version does not work: it stops with "unknown record type 7" and
+leaves the log unchanged. Both were tried with the version before this one.
+
+**Not covered:**
+
+- A drive that destroys more than the 4,096 byte block it is writing.
+- A start without room for a second copy still writes over the log in place (§36).
+- If that start also finds no room to fill up the end of an old or torn log, it logs a warning
+  and goes on. The next write then shares a block with the last entry. In the model a power cut there
+  lost it in 79 of 200 runs. `TestAPowerCutDuringTheFirstAppendAfterAStartWithoutRoom` shows it,
+  with `-quorum.open`.
+- Damage to the padding of an earlier write stops the start like any other damage (§37),
+  although no entry is hurt.
+- The drive is a model. No real drive was tested.
 
 ## What has not been found
 

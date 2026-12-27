@@ -99,8 +99,10 @@ func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error
 	return s.replaceLog(tmp)
 }
 
-// writeNewLog writes and syncs b to a new file, for replaceLog. The log is untouched.
+// writeNewLog writes and syncs b, filled up to a whole block, to a new file, for
+// replaceLog. The log is untouched.
 func (s *Storage) writeNewLog(b []byte) (tmp string, err error) {
+	b = append(b, padding(int64(len(b)))...)
 	tmp = s.path + ".tmp"
 	f, err := s.fs.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR)
 	if err != nil {

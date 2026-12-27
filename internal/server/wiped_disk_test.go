@@ -58,7 +58,7 @@ func TestSimWipedDisks(t *testing.T) {
 // wipe gives a node an empty disk and starts it.
 func (w *sim) wipe(id uint64) {
 	n := w.nodes[id]
-	n.disk, n.srv, n.kept = newSimDisk(w.rng), nil, 0
+	n.disk, n.srv, n.kept = w.newDisk(), nil, 0
 	delete(w.termShown, id)
 	for k := range w.votedFor {
 		if k[0] == id {

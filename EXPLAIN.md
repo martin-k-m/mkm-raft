@@ -42,7 +42,8 @@ thrown away, and the log is rewritten before the node runs.
   operations. Bytes that were not fsynced may be gone, half written or zero, also with
   later bytes of the same write in place. A new or
   renamed file whose directory was not fsynced may not be there, and two such
-  renames may persist in either order.
+  renames may persist in either order. In half of the schedules without disk errors, a
+  power cut also destroys a whole sector that was being written, with what was there before.
 - **Two kinds of crash.** A power cut loses unsynced writes. In other crashes
   only the process dies, so unsynced writes are still there when it restarts, and
   a later power cut can still take them.

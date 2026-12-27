@@ -55,7 +55,30 @@ const (
 	recFirstEntry recordType = 5
 	// recDisk is the number of the disk a node id was first seen with.
 	recDisk recordType = 6
+	// recPad means nothing. It ends each write and fills the file up to a whole block.
+	recPad recordType = 7
 )
+
+// blockSize is what the length of the log is always a multiple of. So a write never
+// touches a block with something in it that was synced before, and a drive that
+// destroys what it is writing when the power goes cannot take that along
+// (docs/BUGS.md §39). It is 4096 and not 512, the smaller sector size, because file
+// systems commonly write whole blocks of 4096 bytes.
+const blockSize = 4096
+
+// padding returns the record that fills a log of size bytes up to a whole block, or
+// nothing if it ends with one.
+func padding(size int64) []byte {
+	const smallest = 9 // a record without contents
+	n := blockSize - size%blockSize
+	if n == blockSize {
+		return nil
+	}
+	if n < smallest {
+		n += blockSize
+	}
+	return frame(recPad, make([]byte, n-smallest))
+}
 
 // Storage is a durable log backed by a single file. It is not safe for
 // concurrent use; callers (the future server package) are expected to
@@ -152,11 +175,12 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 		return s.recoverInPlace(size, err)
 	}
 	out := &logCopy{f: f}
-	term, vote, entries, end, err := s.replay(size, out)
+	term, vote, entries, end, err := s.replay(size, out, false)
 	if err != nil {
 		giveBack(f)
 		return 0, 0, nil, err
 	}
+	_, _ = out.Write(padding(out.size))
 	if out.err == nil {
 		out.err = f.Sync()
 	}
@@ -179,14 +203,16 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 // logCopy is the new file Recover fills. It remembers the first failed write and
 // ignores the ones after it, so that replay only reports trouble with the log.
 type logCopy struct {
-	f   File
-	err error
+	f    File
+	size int64
+	err  error
 }
 
 func (c *logCopy) Write(b []byte) (int, error) {
 	if c.err == nil {
 		_, c.err = c.f.Write(b)
 	}
+	c.size += int64(len(b))
 	return len(b), nil
 }
 
@@ -199,7 +225,7 @@ func (s *Storage) recoverInPlace(size int64, why error) (term, vote uint64, entr
 	if _, err := s.f.Seek(0, 0); err != nil {
 		return 0, 0, nil, fmt.Errorf("storage: seek to the start of the log: %w", err)
 	}
-	term, vote, entries, end, err := s.replay(size, s.f)
+	term, vote, entries, end, err := s.replay(size, s.f, true)
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -209,15 +235,40 @@ func (s *Storage) recoverInPlace(size int64, why error) (term, vote uint64, entr
 			return 0, 0, nil, fmt.Errorf("storage: truncate torn tail: %w", err)
 		}
 	}
+	if err := s.padInPlace(end); err != nil {
+		return 0, 0, nil, err
+	}
 	if err := s.f.Sync(); err != nil {
 		return 0, 0, nil, fmt.Errorf("storage: fsync recovered log: %w", err)
 	}
 	return term, vote, entries, nil
 }
 
+// padInPlace fills up a log that a torn write or an older version left in the middle
+// of a block. If there is no room for that either, the node starts without it.
+func (s *Storage) padInPlace(end int64) error {
+	pad := padding(end)
+	if pad == nil {
+		return nil
+	}
+	_, werr := s.f.Write(pad)
+	if werr == nil {
+		return nil
+	}
+	log.Printf("storage: WARNING: %s could not be filled up to a whole block, so a power cut during the next write could damage the last one: %v", s.path, werr)
+	if err := s.f.Truncate(end); err != nil {
+		return fmt.Errorf("storage: remove unfinished padding: %w", err)
+	}
+	if _, err := s.f.Seek(end, 0); err != nil {
+		return fmt.Errorf("storage: seek to the end of the log: %w", err)
+	}
+	return nil
+}
+
 // replay reads whole, checksum-valid records up to the first that is not, writes
-// them to out, and returns what they add up to and where they end.
-func (s *Storage) replay(size int64, out io.Writer) (term, vote uint64, entries []raft.Entry, end int64, err error) {
+// them to out, and returns what they add up to and where they end. A copy leaves the
+// padding out. Written in place, every record has to stay where it is.
+func (s *Storage) replay(size int64, out io.Writer, inPlace bool) (term, vote uint64, entries []raft.Entry, end int64, err error) {
 	fail := func(err error) (uint64, uint64, []raft.Entry, int64, error) { return 0, 0, nil, 0, err }
 	var good []byte // whole records, not written to out yet
 	s.disks = nil
@@ -266,7 +317,9 @@ func (s *Storage) replay(size int64, out io.Writer) (term, vote uint64, entries 
 			entries = entries[:cut]
 		}
 		pos += 8 + payloadLen
-		good = append(append(good, header...), payload...)
+		if _, pad := rec.(padRecord); !pad || inPlace {
+			good = append(append(good, header...), payload...)
+		}
 		if len(good) >= 1<<20 {
 			if err := flush(out, &good); err != nil {
 				return fail(err)
@@ -384,10 +437,9 @@ func (s *Storage) SaveState(term, vote uint64) error {
 // changed afterwards, so it can be handed to another goroutine.
 func (s *Storage) Disks() map[uint64]uint64 { return s.disks }
 
-// SaveDisk durably remembers the number of a node's disk. An append could cost what
-// shares its sector, on a drive that destroys the sector it is writing when the power
-// goes (docs/BUGS.md §36). This happens once for each node, so it can afford to write
-// the whole log to a new file instead.
+// SaveDisk durably remembers the number of a node's disk. This happens once for each
+// node, so it can afford to write the whole log to a new file. Then a power cut costs
+// nothing even on a drive that destroys more than one block (docs/BUGS.md §36).
 func (s *Storage) SaveDisk(node, disk uint64) error {
 	r := diskRecord{node, disk}
 	size, err := s.f.Size()
@@ -401,7 +453,7 @@ func (s *Storage) SaveDisk(node, disk uint64) error {
 		}
 	}
 	if tmp, werr := s.writeNewLog(append(b, encodeDisk(r)...)); werr != nil {
-		log.Printf("storage: WARNING: no copy of %s could be made, so the number of node %d's disk is appended, and a power cut during that could damage the log: %v", s.path, node, werr)
+		log.Printf("storage: WARNING: no copy of %s could be made, so the number of node %d's disk is appended: %v", s.path, node, werr)
 		err = s.appendAndSync(encodeDisk(r))
 	} else {
 		err = s.replaceLog(tmp)
@@ -449,6 +501,11 @@ func (s *Storage) TruncateFrom(fromIndex uint64) error {
 }
 
 func (s *Storage) appendAndSync(b []byte) error {
+	size, err := s.f.Size()
+	if err != nil {
+		return fmt.Errorf("storage: stat: %w", err)
+	}
+	b = append(b, padding(size+int64(len(b)))...)
 	if _, err := s.f.Write(b); err != nil {
 		return fmt.Errorf("storage: write: %w", err)
 	}
@@ -473,6 +530,7 @@ func (s *Storage) Close() error {
 type stateRecord struct{ term, vote uint64 }
 type truncateRecord struct{ fromIndex uint64 }
 type diskRecord struct{ node, disk uint64 }
+type padRecord struct{}
 
 func frame(t recordType, payload []byte) []byte {
 	body := make([]byte, 1+len(payload))
@@ -579,6 +637,8 @@ func decode(payload []byte) (any, error) {
 			return nil, fmt.Errorf("disk record: want 16 bytes, got %d", len(p))
 		}
 		return diskRecord{node: binary.BigEndian.Uint64(p[0:8]), disk: binary.BigEndian.Uint64(p[8:16])}, nil
+	case recPad:
+		return padRecord{}, nil
 	default:
 		return nil, fmt.Errorf("unknown record type %d", payload[0])
 	}

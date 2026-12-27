@@ -402,6 +402,10 @@ on disk is fully determined by the writes: 20,000 framed entries in one case,
 200 live keys plus a 320-byte tail in the other. A 109x reduction is not a
 speedup, it is the difference between storing a history and storing a state.
 
+Since 27 December 2026 each write fills a block of 4,096 bytes. The same writes then leave
+81.9 MB with compaction off and 61,734 B with it on
+([DECISIONS.md](DECISIONS.md) §11). The table is from before that.
+
 The restart figures split deliberately. "Log replay only" is `New`, which is the
 half compaction acts on directly, and it drops by roughly 10x. The full restart
 also has to win an election and re-apply whatever sits above the snapshot, and

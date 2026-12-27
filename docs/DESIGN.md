@@ -386,7 +386,7 @@ serialization format, and a new failure mode (the sidecar dying independently
 of the node) to buy a durable log the project already has: `internal/storage`
 implements the same length-prefixed, CRC-checked, `fsync`ed, torn-tail-
 truncating discipline `strata` documents, and it is crash-fuzz tested by
-truncating at every byte offset. The honest version of this milestone is one
+truncating at every byte of every record. The honest version of this milestone is one
 that says so rather than shipping a half-built bridge as a headline.
 
 The genuinely valuable version of "use a real storage engine here" is log
