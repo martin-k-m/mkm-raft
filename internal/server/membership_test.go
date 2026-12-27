@@ -458,43 +458,54 @@ func TestLinearizabilityAcrossMembershipChanges(t *testing.T) {
 // A change to nodes the leader has no address for can never finish: it needs a
 // majority of the new voters, and no message reaches them. It used to be accepted,
 // and then nothing committed any more, including a change back.
+//
+// The leader may change while this runs, so each step asks one node after another
+// until one answers as the leader. A change is asked for again only if the node did
+// nothing: one that is accepted and then loses its leader is a failure here.
 func TestVotersWithoutAnAddressAreRejected(t *testing.T) {
 	servers := clusterWith(t, []uint64{1, 2, 3}, []uint64{1, 2, 3}, 19480)
-	leader := awaitLeader(t, servers, 5*time.Second)
-	propose := func(value string) error {
-		done := make(chan error, 1)
+	askLeader := func(ask func(*Server) error) error {
+		answer := make(chan error, 1)
 		go func() {
-			ok, _, err := leader.Propose(fsm.EncodePut([]byte("k"), []byte(value)))
-			if err == nil && !ok {
-				err = errNotLeader
+			var err error
+			for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+				for _, s := range servers {
+					if err = ask(s); !errors.Is(err, raft.ErrNotLeader) {
+						answer <- err
+						return
+					}
+				}
 			}
-			done <- err
+			answer <- err
 		}()
 		select {
-		case err := <-done:
+		case err := <-answer:
 			return err
-		case <-time.After(3 * time.Second):
-			return errors.New("no answer in 3 s")
+		case <-time.After(8 * time.Second):
+			return errors.New("no answer in 8 s")
 		}
 	}
-	if err := propose("before"); err != nil {
-		t.Fatalf("write before the change: %v", err)
+	write := func(value string) error {
+		return askLeader(func(s *Server) error {
+			ok, _, err := s.Propose(fsm.EncodePut([]byte("k"), []byte(value)))
+			if !ok { // in doubt at worst, and this write may be applied twice
+				return fmt.Errorf("%w: %v", raft.ErrNotLeader, err)
+			}
+			return nil
+		})
 	}
 
-	answer := make(chan error, 1)
-	go func() {
-		_, _, err := leader.ChangeMembership([]uint64{4, 5, 6})
-		answer <- err
-	}()
-	select {
-	case err := <-answer:
-		if err == nil || !strings.Contains(err.Error(), "no address for node 4") {
-			t.Errorf("change to 4, 5, 6: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Error("the change had no answer after 3 s")
+	if err := write("before"); err != nil {
+		t.Fatalf("write before the change: %v", err)
 	}
-	if err := propose("after"); err != nil {
+	err := askLeader(func(s *Server) error {
+		_, _, err := s.ChangeMembership([]uint64{4, 5, 6})
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "no address for node 4") {
+		t.Errorf("change to 4, 5, 6: %v", err)
+	}
+	if err := write("after"); err != nil {
 		t.Errorf("write after the change: %v", err)
 	}
 }
