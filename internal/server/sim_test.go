@@ -97,6 +97,7 @@ type simStats struct {
 	processCrashes             int
 	membershipChanges          int
 	learners, transfers        int
+	wiped                      int
 	cutDuring                  map[string]int
 }
 
@@ -113,6 +114,7 @@ func (a *simStats) add(b simStats) {
 	a.membershipChanges += b.membershipChanges
 	a.learners += b.learners
 	a.transfers += b.transfers
+	a.wiped += b.wiped
 	if a.cutDuring == nil {
 		a.cutDuring = map[string]int{}
 	}
@@ -173,6 +175,10 @@ type sim struct {
 	diskErrors bool // disk operations also fail, not only stop
 	maxMessage int  // Config.maxMessage
 	wide       bool // seven machines, from one to six voting, and larger batches
+
+	wipes        bool   // one node loses its disk at some point and restarts under its old id
+	wiped        uint64 // a node a test gave an empty disk under its old id
+	wipedStopped bool   // it found out and stopped
 
 	badCommands bool // the test puts unreadable commands in the log on purpose
 
@@ -282,6 +288,11 @@ func (w *sim) start(n *simNode) {
 func (w *sim) recoverCut(n *simNode, installing, recovering bool) {
 	r := recover()
 	if r == nil {
+		return
+	}
+	if _, ok := r.(wrongDisk); ok && n.id == w.wiped {
+		n.srv, n.pending, n.upAt = nil, nil, 1<<30
+		w.wipedStopped = true
 		return
 	}
 	if _, ok := r.(powerCut); !ok && !n.disk.failed {
@@ -757,6 +768,9 @@ func (w *sim) step() {
 		}
 		w.run(n, false, func(s *Server) { s.tick() })
 	}
+	if w.wipes && !w.healing && w.wiped == 0 && w.tick > 100 && w.rng.Intn(50) == 0 {
+		w.wipeSomebody()
+	}
 	if !w.healing && len(w.old) > 0 && w.rng.Float64() < w.mix.replay {
 		if m := w.old[w.rng.Intn(len(w.old))]; w.side[m.From] == w.side[m.To] {
 			w.net = append(w.net, simFlight{at: w.tick, m: m})
@@ -789,6 +803,9 @@ func (w *sim) settled() *simNode {
 		}
 		all := true
 		for _, id := range cfg.Voters {
+			if id == w.wiped {
+				continue // it is not supposed to catch up
+			}
 			v := w.nodes[id].srv
 			all = all && v != nil && v.lastApplied == s.lastApplied
 		}
@@ -1012,6 +1029,9 @@ func simSchedules(t *testing.T, seedCount int, setup func(*sim)) {
 		total.ops, total.inDoubt, total.compactions, total.installs, total.membershipChanges, total.learners, total.transfers)
 	t.Logf("sim: %d power cuts and %d process crashes, %d of them while installing a leader's snapshot, %d during recovery",
 		total.crashes, total.processCrashes, total.crashesInInstall, total.crashesInRecovery)
+	if total.wiped > 0 {
+		t.Logf("sim: %d nodes lost their disk and came back under their old id", total.wiped)
+	}
 	steps := make([]string, 0, len(total.cutDuring))
 	for k := range total.cutDuring {
 		steps = append(steps, k)

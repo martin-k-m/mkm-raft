@@ -357,8 +357,10 @@ heard of it and arrive with an inflated term.
 **A node with an empty disk needs an id that was never used.** Under its old id
 it has forgotten its votes and entries, and a node that was cut off since before
 the removal still counts it as a voter. Those two can elect a leader and overwrite
-committed entries. The code cannot check this. `TestReusedIDWithAnEmptyDisk`
-shows it, with `-quorum.open`.
+committed entries. So each disk gets a random number on its first start, every
+message carries the numbers its sender knows, and a node whose number changed is
+ignored and stops ([BUGS.md](BUGS.md) §38). The server does this. The Raft core
+knows nothing of it.
 
 ### 10.3 What M7 deliberately does not do
 

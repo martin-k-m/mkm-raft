@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -247,5 +248,39 @@ func TestRestartReplaysLogIntoARaftNode(t *testing.T) {
 	resp := n.ReadMessages()
 	if len(resp) != 1 || !resp[0].Reject {
 		t.Fatalf("a candidate with a shorter, older log must still be rejected after restart, got %+v", resp)
+	}
+}
+
+func TestDiskNumbersSurviveACompactionAndARestart(t *testing.T) {
+	s, path := open(t)
+	if _, _, _, err := s.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	for id := range uint64(3) {
+		if err := s.SaveDisk(id+1, 100+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := s.Disks()
+	if err := s.Compact(0, 1, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveDisk(4, 103); err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != 3 {
+		t.Fatalf("a map handed out earlier changed: %v", before)
+	}
+	s.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, _, err := s.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[uint64]uint64{1: 100, 2: 101, 3: 102, 4: 103}; !maps.Equal(s.Disks(), want) {
+		t.Fatalf("got %v, want %v", s.Disks(), want)
 	}
 }

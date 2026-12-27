@@ -4,8 +4,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/martin-k-m/quorum/internal/raft"
 )
@@ -72,7 +74,7 @@ func (s *Storage) LoadSnapshot() (*raft.Snapshot, error) {
 }
 
 // Compact rewrites the log with only the entries above fromIndex, plus the
-// current term and vote, and swaps it into place atomically. This is what
+// current term and vote and the disk numbers, and swaps it into place atomically. This is what
 // actually bounds the disk: recording the compaction in the append-only log
 // would leave every byte it was meant to reclaim exactly where it was.
 //
@@ -84,6 +86,9 @@ func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error
 		return fmt.Errorf("storage: create log temp: %w", err)
 	}
 	buf := encodeState(term, vote)
+	for _, id := range slices.Sorted(maps.Keys(s.disks)) {
+		buf = append(buf, encodeDisk(diskRecord{id, s.disks[id]})...)
+	}
 	for _, e := range keep {
 		if e.Index <= fromIndex {
 			continue

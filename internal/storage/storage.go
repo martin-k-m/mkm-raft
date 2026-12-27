@@ -44,6 +44,9 @@ const (
 	// replays: those records are all normal entries, which is exactly what
 	// recEntry now decodes to.
 	recTypedEntry recordType = 4
+	// recDisk is the number of the disk a node id was first seen with. Type 5 is
+	// not used here.
+	recDisk recordType = 6
 )
 
 // Storage is a durable log backed by a single file. It is not safe for
@@ -53,7 +56,8 @@ type Storage struct {
 	fs      FS
 	f       File
 	slowest *atomic.Int64
-	path    string // kept so Compact can rewrite the file and SaveSnapshot can sit beside it
+	disks   map[uint64]uint64 // node id to disk number; never changed, only replaced
+	path    string            // kept so Compact can rewrite the file and SaveSnapshot can sit beside it
 	// locked keeps other processes away from the log. It is a file of its own
 	// because Compact replaces the log. Nil on a caller's disk.
 	locked *os.File
@@ -131,6 +135,7 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 		return 0, 0, nil, fmt.Errorf("storage: seek to the start of the log: %w", err)
 	}
 	var good []byte // whole records, not written back yet
+	s.disks = nil
 
 	var pos int64
 	for pos+8 <= size {
@@ -164,6 +169,8 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 		switch r := rec.(type) {
 		case stateRecord:
 			term, vote = r.term, r.vote
+		case diskRecord:
+			s.setDisk(r)
 		case raft.Entry:
 			entries = append(entries, r)
 		case truncateRecord:
@@ -252,6 +259,30 @@ func (s *Storage) SaveState(term, vote uint64) error {
 	return s.appendAndSync(encodeState(term, vote))
 }
 
+// Disks returns the disk number remembered for each node id. The map is not
+// changed afterwards, so it can be handed to another goroutine.
+func (s *Storage) Disks() map[uint64]uint64 { return s.disks }
+
+// SaveDisk durably remembers the number of a node's disk.
+func (s *Storage) SaveDisk(node, disk uint64) error {
+	r := diskRecord{node, disk}
+	if err := s.appendAndSync(encodeDisk(r)); err != nil {
+		return err
+	}
+	s.setDisk(r)
+	return nil
+}
+
+func (s *Storage) setDisk(r diskRecord) {
+	next := map[uint64]uint64{r.node: r.disk}
+	for id, d := range s.disks {
+		if id != r.node {
+			next[id] = d
+		}
+	}
+	s.disks = next
+}
+
 // AppendEntries durably persists new log entries, in order, in a single
 // fsynced write. Must happen before a leader counts them toward a quorum or a
 // follower acks them.
@@ -297,6 +328,7 @@ func (s *Storage) Close() error {
 
 type stateRecord struct{ term, vote uint64 }
 type truncateRecord struct{ fromIndex uint64 }
+type diskRecord struct{ node, disk uint64 }
 
 func frame(t recordType, payload []byte) []byte {
 	body := make([]byte, 1+len(payload))
@@ -315,6 +347,13 @@ func encodeState(term, vote uint64) []byte {
 	binary.BigEndian.PutUint64(p[0:8], term)
 	binary.BigEndian.PutUint64(p[8:16], vote)
 	return frame(recState, p)
+}
+
+func encodeDisk(r diskRecord) []byte {
+	p := make([]byte, 16)
+	binary.BigEndian.PutUint64(p[0:8], r.node)
+	binary.BigEndian.PutUint64(p[8:16], r.disk)
+	return frame(recDisk, p)
 }
 
 func encodeEntry(e raft.Entry) []byte {
@@ -387,6 +426,12 @@ func decode(payload []byte) (any, error) {
 			return nil, fmt.Errorf("truncate record: want 8 bytes, got %d", len(p))
 		}
 		return truncateRecord{fromIndex: binary.BigEndian.Uint64(p)}, nil
+	case recDisk:
+		p := payload[1:]
+		if len(p) != 16 {
+			return nil, fmt.Errorf("disk record: want 16 bytes, got %d", len(p))
+		}
+		return diskRecord{node: binary.BigEndian.Uint64(p[0:8]), disk: binary.BigEndian.Uint64(p[8:16])}, nil
 	default:
 		return nil, fmt.Errorf("unknown record type %d", payload[0])
 	}

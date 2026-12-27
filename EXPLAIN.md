@@ -45,6 +45,8 @@ thrown away, and the log is rewritten before the node runs.
 - **Two kinds of crash.** A power cut loses unsynced writes. In other crashes
   only the process dies, so unsynced writes are still there when it restarts, and
   a later power cut can still take them.
+- **A lost disk.** In `TestSimWipedDisks` one node also gets an empty disk and restarts
+  under its old id. The others must ignore it.
 - **One seed decides everything.** A failing seed fails the same way again.
 
 Each seed also draws its own fault mix: how much loss, delay, traffic and so

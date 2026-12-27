@@ -188,6 +188,10 @@ type Message struct {
 	Snap *Snapshot // MsgSnap only
 
 	Read uint64 // MsgRead / MsgReadResp only: which round of asking this is
+
+	// Disks holds the number of each node's disk, as far as the sender knows. The
+	// server sets it and checks it. This package never looks at it.
+	Disks map[uint64]uint64
 }
 
 // bulkBytes is how much data makes a message large. See Bulk.

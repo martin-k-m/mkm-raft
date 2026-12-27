@@ -1072,6 +1072,44 @@ message again over a new one. Pinned by `internal/server/stuck_connection_test.g
 seconds for 1 MB, and 27 minutes for a snapshot of 100 MB. On a link slower than 64 KB/s a
 large snapshot is given up before it has arrived, every time.
 
+## 38. A node with an empty disk under its old id could overwrite committed entries
+
+A node that lost its disk and came back under its old id had forgotten its votes and its
+entries, and the others still counted it as before. Take three nodes. Node 3 is cut off,
+nodes 1 and 2 commit a write, and node 2 gets an empty disk. If node 1 is now cut off, nodes 2
+and 3 are a majority, and neither has the write. They elected a leader and put something else in its
+place. The same could happen when a removed node was wiped and started to join again.
+
+Known since 24 December 2026, with a test that was skipped because the code could not check for it.
+
+**Fix:** when a node first starts on a disk, it gives the disk a random number and
+keeps it in the log. Every message carries the numbers its sender knows, for all nodes. A
+node saves the first number it hears for each id. After that it ignores messages from
+that id with another number, or with none. A node that is told its own id belongs to
+another disk stops with an error. The old directory or a new id fixes it.
+
+Pinned by `internal/server/wiped_disk_test.go`. `TestSimWipedDisks` also takes a disk away in
+the middle of random crashes and partitions. Of 3,000 schedules, 147 reported a violation with the
+check switched off, and 0 with it.
+
+**What changes for a user:** replacing a disk and starting the node again under its old id used
+to work most of the time. Now the node stops. It needs a new id, which the other nodes must have in
+their address list. Data directories from before open as they are and get their number on
+the next start. An older version cannot open a log once this version has written to it: it stops with
+"unknown record type 6".
+
+**Not covered:**
+
+- If no node in reach has heard of the old disk, the wiped node looks like one that starts for the
+  first time. Example: node 3 was cut off since its own first start. The write above is still
+  lost then. `TestReplacedDiskNobodyInReachKnew` shows it, with `-quorum.open`.
+- Nodes that run an older version neither send nor check the numbers. The protection is
+  complete only when all nodes run this version and have heard from the leader once.
+- A data directory put back from an old backup has the right number and old contents. That is not
+  noticed.
+- If a wiped node reaches a node that never knew the old disk, that node saves the new
+  number. The old disk is then refused when it comes back.
+
 ## What has not been found
 
 After the §5 fix, the randomized soak did not produce a linearizability
