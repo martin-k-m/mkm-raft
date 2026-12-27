@@ -73,9 +73,10 @@ A put can answer:
 - The page sees the cluster by polling. A candidate that lasts a few
   milliseconds is never shown; the new term it leaves behind is.
 - **Stop** stops the Raft server inside a process that stays up, which is a clean
-  shutdown. For a crash, use `docker compose kill node2`.
-- A node that has lost its majority can still call itself leader, because quorum
-  has no check-quorum. Its writes do not commit.
+  shutdown. For a crash, use `docker compose kill node2`, and
+  `docker compose up -d node2` to bring the node back.
+- A leader that has lost its majority steps down after one to two election
+  timeouts. Until then the page can still show it as leader.
 - A request that timed out leaves a goroutine waiting on that node until a
   majority returns or the node stops.
 

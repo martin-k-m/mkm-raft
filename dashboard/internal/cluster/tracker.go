@@ -47,8 +47,8 @@ func (t *Tracker) Observe(states []NodeState) []Event {
 			continue
 		}
 		term = max(term, s.Term)
-		// There is no check-quorum, so a cut-off leader keeps calling itself
-		// leader. Two claims can only be in different terms; the higher wins.
+		// A cut-off leader calls itself leader until it steps down, so two nodes
+		// can claim it for a moment. They are in different terms; the higher wins.
 		if s.Role == "leader" && s.Term >= leader.Term {
 			leader = s
 		}

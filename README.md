@@ -96,6 +96,8 @@ ok: transferring leadership to node 1
 
 The command returns when the request is accepted. The new leader takes over after one round of votes. `./quorum members -addr localhost:9001` shows the voters and who leads.
 
+To stop the three nodes, run `kill %1 %2 %3` in the same terminal. Their logs stay in `data1`, `data2` and `data3`. Delete those folders to start again with an empty store.
+
 ## How it works
 
 With a majority of nodes reachable it serves reads and writes. With only a minority it commits no writes and answers no reads, so the copies cannot drift apart. The store has no third-party dependencies.
@@ -222,9 +224,11 @@ After 50,500 writes of 256 bytes over 200 keys, one node held 14.9 MB without co
 Both steps delete history, so they are tested with a simulator that runs the real server, storage and Raft code on a fake clock, network and disk. It loses power between disk operations, including at each of the ten steps of installing a snapshot. Building it turned up six bugs that the earlier tests had passed, among them a leader counting a follower that did not hold the entry ([docs/BUGS.md](docs/BUGS.md) §9 to §14). [EXPLAIN.md](EXPLAIN.md) says how it works. `python3 tools/planted_bugs.py` puts 47 known bugs back, one at a time, to check that something notices. In CI on `ed39f3b`, when there were 45, the simulator caught 23, only a unit test caught the other 22, and none was missed.
 
 ```sh
-go test ./internal/server/ -run TestSim -v -quorum.sim.seeds=20000   # prints what it ran
-python3 tools/planted_bugs.py                                        # puts bugs back, one at a time
+go test ./internal/server/ -run TestSim -v -count=1 -timeout 25m -quorum.sim.seeds=20000   # prints what it ran
+python3 tools/planted_bugs.py                                                              # puts bugs back, one at a time
 ```
+
+Both are slow. In CI on 27 December 2026 the first took 7 minutes and the second 15. Keep `-timeout`: without it `go test` gives up after 10 minutes.
 
 ## Performance
 
