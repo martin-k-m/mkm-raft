@@ -254,7 +254,7 @@ Found by test passes and reviews on 24 and 25 December 2026. Still open on `main
 |---|---|
 | A node that rejoins with an empty disk under its old id can overwrite committed entries | Use a new id. The code cannot check this |
 | Recovery rewrites the log in place. A drive that destroys a sector when power fails mid-write can lose acknowledged entries | Open. Shown on a model of such a drive |
-| A damaged byte in the middle of a log makes recovery drop every record after it, acknowledged ones too | The node still starts. It logs a warning with the number of bytes and saves them beside the log ([docs/BUGS.md](docs/BUGS.md) §34) |
+| A damaged byte in the last write of a log looks like a crash in the middle of that write. Recovery cuts it, also if it was acknowledged | The node still starts. It logs a warning and saves the bytes beside the log. Damage before the last write now stops the start, and the log is left alone ([docs/BUGS.md](docs/BUGS.md) §37) |
 
 ## Limits
 
@@ -267,6 +267,7 @@ Found by test passes and reviews on 24 and 25 December 2026. Still open on `main
 - A write sent to a leader that then loses its majority waits until that node hears from the cluster again or stops. A read is refused once the leader steps down, after one to two election timeouts. The command line does not set a timeout.
 - Writes may stop during a rolling upgrade from a version without pre-vote. Such a node does not ignore a pre-vote: it moves to the higher term first, then does not answer. While a majority runs the old version, an upgraded node cannot be elected, and even one old node can block a three node cluster while the third node is down.
 - The command line does not follow the leader hint. You retry.
+- A node with a damaged log does not repair itself from the others. It refuses to start, and somebody has to restore the file or replace the node by one with a new id.
 - Recovery rewrites the log in place. A drive that destroys a sector when power fails in the middle of a write can therefore lose acknowledged data.
 - There are no client session IDs. After a timeout or an error, a `put` or `delete` may or may not have happened, and sending it again can overwrite a newer write.
 - A leader that hears from no majority for one to two election timeouts steps down, so a very bad network leaves it without a leader more of the time than before: with three nodes from about 40% of messages lost, with five from about 50%. See [docs/DECISIONS.md](docs/DECISIONS.md) §10.

@@ -7,11 +7,12 @@
 // The record format and recovery discipline are deliberately the same shape
 // as strata's write-ahead log (github.com/martin-k-m/strata,
 // internal/wal.WriteAheadLog): each record is length-prefixed and CRC-checked,
-// and a crash can only ever tear the *last* record because the process dies
-// mid-write. Recovery reads whole, checksum-valid records until it hits one
-// that is short or fails its CRC, then truncates the file to the last good
-// record — turning "refuses to open after a hard kill" into "loses at most
-// the one write that was in flight."
+// and a crash can only ever tear the *last* write because every write is synced
+// before the next one starts. Recovery reads whole, checksum-valid records until
+// it hits one that is short or fails its CRC. If that is in the last write, it
+// truncates the file to the last good record: turning "refuses to open after a
+// hard kill" into "loses at most the one write that was in flight." If a later
+// write follows, the file was damaged after it was synced, and recovery refuses.
 //
 // This package does not know about the Raft protocol beyond the shape of an
 // entry; it has no opinion about elections or commitment. It is deliberately
@@ -44,6 +45,11 @@ const (
 	// replays: those records are all normal entries, which is exactly what
 	// recEntry now decodes to.
 	recTypedEntry recordType = 4
+	// recFirstEntry is a recTypedEntry that starts a write. A write starts only
+	// after everything before it was synced, so this record says that all of the
+	// file above it was once safe on the disk. State and truncate records say the
+	// same, since each is a write of its own.
+	recFirstEntry recordType = 5
 )
 
 // Storage is a durable log backed by a single file. It is not safe for
@@ -106,9 +112,10 @@ func OpenFS(fsys FS, path string) (*Storage, error) {
 // Unlike the rest of Storage it is safe to call from any goroutine.
 func (s *Storage) SlowestSync() time.Duration { return time.Duration(s.slowest.Swap(0)) }
 
-// Recover replays every whole, checksum-valid record in file order, drops a
-// torn or corrupt trailing record left by a crash mid-write, and positions
-// the file to append after the last good record. It returns the most
+// Recover replays every whole, checksum-valid record in file order, drops what
+// a crash left of the last write, and positions the file to append after the last
+// good record. If a damaged record has a later write behind it, no crash did that:
+// Recover returns an error and leaves the log as it is. It returns the most
 // recently persisted term and vote (the zero value of each if none was ever
 // saved) and the log as of the last good record. What it drops is kept in a file
 // beside the log; see keepCut. A truncate record removes
@@ -182,6 +189,11 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 		}
 	}
 
+	if pos < size {
+		if err := s.checkCut(pos, size); err != nil {
+			return 0, 0, nil, err
+		}
+	}
 	if err := s.flushRewrite(&good); err != nil {
 		return 0, 0, nil, err
 	}
@@ -197,9 +209,49 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 	return term, vote, entries, nil
 }
 
+// checkCut returns an error if the log cannot be cut at pos, where a record is
+// damaged, because a write that started after that record was synced follows it.
+// The entries in between were safe on the disk, and this node may have promised
+// others that it holds them.
+func (s *Storage) checkCut(pos, size int64) error {
+	b := make([]byte, size-pos)
+	if _, err := s.f.ReadAt(b, pos); err != nil {
+		return fmt.Errorf("storage: read log at offset %d: %w", pos, err)
+	}
+	next := laterWrite(b)
+	if next < 0 {
+		return nil
+	}
+	return fmt.Errorf("storage: %s is damaged at byte %d (of %d), and a later write follows at byte %d. A crash cannot cause this. "+
+		"Starting would drop entries this node has acknowledged, so it does not start, and the log is unchanged. "+
+		"Restore the file, or replace this node by one with a new id and an empty disk", s.path, pos, size, pos+int64(next))
+}
+
+// laterWrite finds the first whole record in b, after its first byte, that starts
+// a write, or returns -1. The damage may have hit a length, so where the next
+// record starts is not known, and every offset is tried.
+func laterWrite(b []byte) int {
+	for i := 1; i+8 < len(b); i++ {
+		switch recordType(b[i+8]) {
+		case recState, recTruncate, recFirstEntry:
+		default:
+			continue
+		}
+		n := int64(binary.BigEndian.Uint32(b[i:]))
+		if n > int64(len(b)-i-8) {
+			continue
+		}
+		payload := b[i+8:][:n]
+		if _, err := decode(payload); err == nil && crc32.ChecksumIEEE(payload) == binary.BigEndian.Uint32(b[i+4:]) {
+			return i
+		}
+	}
+	return -1
+}
+
 // keepCut saves what Recover is about to cut off to a file beside the log, and
-// says so. A crash can only leave part of the last write there, but a damaged
-// record further up looks the same and takes every record after it along.
+// says so. It is part of the last write, which a crash can leave there. Damage to
+// that write later on looks the same.
 //
 // It does not stop the start: after a crash on a full disk there is no room for
 // the file. The name comes from the bytes, so a crash in here and a new start
@@ -260,7 +312,11 @@ func (s *Storage) AppendEntries(entries ...raft.Entry) error {
 		return nil
 	}
 	frames := make([]byte, 0, 64*len(entries))
-	for _, e := range entries {
+	for i, e := range entries {
+		if i == 0 {
+			frames = append(frames, encodeFirstEntry(e)...)
+			continue
+		}
 		frames = append(frames, encodeEntry(e)...)
 	}
 	return s.appendAndSync(frames)
@@ -317,14 +373,17 @@ func encodeState(term, vote uint64) []byte {
 	return frame(recState, p)
 }
 
-func encodeEntry(e raft.Entry) []byte {
+func encodeEntry(e raft.Entry) []byte      { return encodeEntryAs(recTypedEntry, e) }
+func encodeFirstEntry(e raft.Entry) []byte { return encodeEntryAs(recFirstEntry, e) }
+
+func encodeEntryAs(t recordType, e raft.Entry) []byte {
 	p := make([]byte, 8+8+1+4+len(e.Data))
 	binary.BigEndian.PutUint64(p[0:8], e.Term)
 	binary.BigEndian.PutUint64(p[8:16], e.Index)
 	p[16] = byte(e.Type)
 	binary.BigEndian.PutUint32(p[17:21], uint32(len(e.Data)))
 	copy(p[21:], e.Data)
-	return frame(recTypedEntry, p)
+	return frame(t, p)
 }
 
 func encodeTruncate(fromIndex uint64) []byte {
@@ -365,7 +424,7 @@ func decode(payload []byte) (any, error) {
 			Type:  raft.EntryNormal,
 			Data:  data,
 		}, nil
-	case recTypedEntry:
+	case recTypedEntry, recFirstEntry:
 		p := payload[1:]
 		if len(p) < 21 {
 			return nil, fmt.Errorf("typed entry record: want at least 21 bytes, got %d", len(p))

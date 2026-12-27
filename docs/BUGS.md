@@ -1044,7 +1044,8 @@ Found by review on 25 December 2026.
 first saves them in a file beside the log, `node-1.log.cut-<offset>-<checksum>`. If they
 cannot be saved, for example on a full disk, the warning says so and the node starts
 anyway, because a crash in the middle of a write must not stop a restart. Pinned by
-`internal/storage/cut_test.go`.
+`internal/storage/cut_test.go`. (§37 goes further: with a later write behind the damage, the
+node no longer starts.)
 
 **Not covered:** the node starts without the entries it lost, and has forgotten any vote
 recorded among them. If a majority needs what it once acknowledged, committed data can be
@@ -1071,6 +1072,41 @@ message again over a new one. Pinned by `internal/server/stuck_connection_test.g
 **Not covered:** a dead connection is noticed late when the message is large: after about 26
 seconds for 1 MB, and 27 minutes for a snapshot of 100 MB. On a link slower than 64 KB/s a
 large snapshot is given up before it has arrived, every time.
+
+## 37. Damage in the middle of a log dropped every entry after it
+
+After §34 a node with a damaged byte in the middle of its log still started without the
+entries behind it, acknowledged ones too. It only said so. Recovery could not tell
+damage from a crash in the middle of the last write, which is normal and must not stop a
+start.
+
+In a log of ten entries, each synced before the next, changing any one byte of the first nine
+made the node start with entries missing: 315 of 315 bytes tried.
+
+**Fix:** a write starts only after everything before it was synced. So if a later write
+follows a damaged record, that record was once whole on the disk, and no crash did this. The
+node then refuses to start, names the byte, and leaves the log as it was. To see where a
+write starts, the first entry of each write now has its own record type, 5. One write
+can hold many entries, and a power cut may keep the last of them and lose the first. That
+still counts as a torn write, and the node starts. The simulated disk now does this too.
+Pinned by `internal/storage/cut_test.go`, which damages every byte before the last write.
+
+**What to do with such a node:** restore the file, or replace the node by one with a new id and an
+empty disk. Cutting the file at the named byte makes it start as before, without the entries
+it lost. That can lose committed data.
+
+**Old data directories** open as before. **Going back** to an older version does not work once
+the new one has written an entry: the old one stops with "unknown record type 5".
+
+**Not covered:**
+
+- Damage in the last write. It looks like a crash, so it is cut, with the warning and the
+  saved bytes of §34. That write may have been acknowledged.
+- A log written by an older version that ends in several writes of entries only. Damage there is
+  still cut, until the new version has written once.
+- If a torn write holds a value that itself contains the bytes of a whole log record, the
+  node may refuse to start when it could have.
+- The node does not fetch what it lost from the others.
 
 ## What has not been found
 
