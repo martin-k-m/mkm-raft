@@ -71,7 +71,8 @@ jobs:
   simulator:
     name: crash simulator · planted bugs
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 16 to over 45 minutes: each log write is a full block, and runners vary.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
 
