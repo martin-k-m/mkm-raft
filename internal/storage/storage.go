@@ -289,7 +289,7 @@ func (s *Storage) checkCut(pos, size int64) error {
 	if next < 0 {
 		return nil
 	}
-	return fmt.Errorf("storage: %s is damaged at byte %d (of %d), and a later write follows at byte %d. A crash cannot cause this. "+
+	return fmt.Errorf("storage: %s is damaged at byte %d (of %d), and a later write follows at byte %d. A crash alone should not cause this. "+
 		"Starting would drop entries this node has acknowledged, so it does not start, and the log is unchanged. "+
 		"Restore the file, or replace this node by one with a new id and an empty disk", s.path, pos, size, pos+int64(next))
 }
