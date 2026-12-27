@@ -30,6 +30,10 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
+- A power cut during a restart could damage old log entries, on a drive that destroys the
+  sector it is writing. A start now writes the log to a new file and renames it into place.
+  It needs free space for a second copy of the log. Without it, the node warns and writes in
+  place as before. See [docs/BUGS.md](docs/BUGS.md) §36.
 - One damaged byte in the middle of a log made a node start without every entry after it. It
   now refuses to start and leaves the log alone. A write cut short by a crash is still
   dropped, and the node starts. See [docs/BUGS.md](docs/BUGS.md) §37.
