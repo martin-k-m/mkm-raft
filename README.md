@@ -87,8 +87,6 @@ $ ./quorum get -addr localhost:9003 -key hello
 quorum: key not found
 ```
 
-To stop the three nodes, run `kill %1 %2 %3` in the same terminal. Their logs stay in `data1`, `data2` and `data3`. Delete those folders to start again with an empty store.
-
 To take a leader out of service without waiting for an election timeout, hand leadership to another voter:
 
 ```
@@ -97,6 +95,8 @@ ok: transferring leadership to node 1
 ```
 
 The command returns when the request is accepted. The new leader takes over after one round of votes. `./quorum members -addr localhost:9001` shows the voters and who leads.
+
+To stop the three nodes, run `kill %1 %2 %3` in the same terminal. Their logs stay in `data1`, `data2` and `data3`. Delete those folders to start again with an empty store.
 
 ## How it works
 
