@@ -812,7 +812,7 @@ and started again read its log back, synced it (§18), and stood by entries and
 votes that were not on disk. A power cut then lost them.
 
 **Fix:** recovery writes every record back over itself and syncs that, which makes the
-system write the bytes again. The first version wrote a new file and renamed it.
+system write the bytes again. (§36 replaced this with a new file.) The first version wrote a new file and renamed it.
 Review caught two faults in that: a node could not start on a disk without room for a
 second copy, and on Windows, where a directory cannot be synced, a power cut could
 take the renamed file with everything written since.
@@ -1071,6 +1071,35 @@ message again over a new one. Pinned by `internal/server/stuck_connection_test.g
 **Not covered:** a dead connection is noticed late when the message is large: after about 26
 seconds for 1 MB, and 27 minutes for a snapshot of 100 MB. On a link slower than 64 KB/s a
 large snapshot is given up before it has arrived, every time.
+
+## 36. A power cut during a restart could damage old entries
+
+A start writes the whole log again before it trusts it (§18, §23). It wrote it over
+itself. Some drives destroy the sector they are writing when the power goes. So a power cut
+during a start could destroy entries that had been safe on the disk for a long time.
+Recovery then cut the log there and lost everything after it too.
+
+Known since 24 December 2026. The simulated disk can now destroy one sector that it was
+writing. With that, a power cut before the final fsync of a start lost acknowledged
+entries in 50 of 50 runs.
+
+**Fix:** recovery writes the records to a new file, syncs it, and renames it over the
+log. The old log is not touched before the new one is complete. In the same test, with the
+power cut at every disk operation of a start, 0 of 300 runs lose an entry. Pinned by
+`internal/server/ruined_sector_test.go`.
+
+An earlier version of the fix for §23 also used a new file, and was dropped for two
+reasons. Without room for a second copy the node could not start. Now it falls back to
+writing in place and logs a warning. And on Windows the rename was not durable. Since §28
+it is asked to be.
+
+**Not covered:**
+
+- A normal write. A new entry goes right behind the last one, often into the same sector. The
+  same kind of drive can take the last acknowledged entry with it. In the model it did so in
+  200 of 200 runs. `TestAPowerCutDuringAnAppendLosesNothing` shows it, with `-quorum.open`.
+- A start on a disk without room for a second copy still writes in place.
+- The drive is a model. No real drive was tested.
 
 ## What has not been found
 
