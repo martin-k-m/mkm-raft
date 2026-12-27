@@ -970,7 +970,7 @@ func runSimWith(seed int64, setup func(*sim)) *sim {
 // rerun one failure with -quorum.sim.seedbase=<seed> -quorum.sim.seeds=1.
 func TestSimCrashSchedules(t *testing.T) { simSchedules(t, *simSeeds, func(*sim) {}) }
 
-func simSchedules(t *testing.T, seedCount int, setup func(*sim)) {
+func simSchedules(t *testing.T, seedCount int, setup func(*sim)) simStats {
 	t.Helper()
 	type failure struct {
 		seed      int64
@@ -1050,6 +1050,7 @@ func simSchedules(t *testing.T, seedCount int, setup func(*sim)) {
 	if seedCount >= 100 && (total.installs == 0 || total.crashesInInstall == 0 || total.cutDuring["snapshot write"] == 0) {
 		t.Errorf("the schedules never reached a snapshot install or cut power inside a snapshot write")
 	}
+	return total
 }
 
 func TestSimIsDeterministic(t *testing.T) {

@@ -49,7 +49,10 @@ func (w *sim) wipeSomebody() {
 // A node loses its disk in the middle of everything else that goes wrong. The
 // voters stay the same, because a change to two voters could not live without it.
 func TestSimWipedDisks(t *testing.T) {
-	simSchedules(t, *simSeeds, func(w *sim) { w.wipes, w.voters = true, w.ids })
+	total := simSchedules(t, *simSeeds, func(w *sim) { w.wipes, w.voters = true, w.ids })
+	if total.seeds >= 100 && total.wiped == 0 { // one schedule alone may have none
+		t.Error("no node lost its disk, so this tested nothing")
+	}
 }
 
 // wipe gives a node an empty disk and starts it.

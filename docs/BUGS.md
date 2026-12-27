@@ -663,7 +663,9 @@ happen there.
 
 **Fix:** fsync the directory when the log is opened.
 
-Put back, the crash simulator reports it in 1,908 of 5,000 schedules.
+Put back, the crash simulator reported it in 1,908 of 5,000 schedules. Since §38 it no longer
+does: on its first start a node saves its disk's number by renaming a new log into place, and that
+makes the name durable too. A unit test catches it now.
 
 ## 15. A discarded write kept its caller waiting for ever
 
@@ -1099,6 +1101,8 @@ it is asked to be.
 - A normal write. A new entry goes right behind the last one, often into the same sector. The
   same kind of drive can take the last acknowledged entry with it. In the model it did so in
   200 of 200 runs. `TestAPowerCutDuringAnAppendLosesNothing` shows it, with `-quorum.open`.
+  While the log is shorter than a sector, that can also take the number of the node's own disk
+  (§38). The node then gets a new number, and stops when a node that knows the old one tells it.
 - A start on a disk without room for a second copy still writes in place. If a power cut
   damages the log then, the next start can lose entries or refuse (§37).
 - The drive is a model. No real drive was tested.
@@ -1160,7 +1164,7 @@ that id with another number, or with none. A node that is told its own id belong
 another disk stops with an error. The old directory or a new id fixes it.
 
 Pinned by `internal/server/wiped_disk_test.go`. `TestSimWipedDisks` also takes a disk away in
-the middle of random crashes and partitions. Of 3,000 schedules, 119 reported a violation with the
+the middle of random crashes and partitions. Of 3,000 schedules, 126 reported a violation with the
 check switched off, and 0 with it.
 
 **What changes for a user:** replacing a disk and starting the node again under its old id used
@@ -1178,6 +1182,9 @@ the next start. An older version cannot open a log once this version has written
   case, with `-quorum.open`.
 - Nodes that run an older version neither send nor check the numbers. The protection is
   complete only when all nodes run this version and have heard from the leader once.
+- Saving a number writes the log to a new file, as a start does (§36), so a power cut then
+  costs nothing. Without room for a second copy the number is appended, and on a drive that
+  destroys the sector it is writing, a power cut then can lose acknowledged entries.
 - A data directory put back from an old backup has the right number and old contents. That is not
   noticed.
 - If a wiped node reaches a node that never knew the old disk, that node saves the new

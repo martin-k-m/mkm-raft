@@ -51,7 +51,7 @@ const (
 	// recFirstEntry is a recTypedEntry that starts a write. A write starts only
 	// after everything before it was synced, so this record says that all of the
 	// file above it was once safe on the disk. State, truncate and disk records
-	// say the same, since each is a write of its own.
+	// say the same: nothing else is written until each is synced.
 	recFirstEntry recordType = 5
 	// recDisk is the number of the disk a node id was first seen with.
 	recDisk recordType = 6
@@ -384,10 +384,29 @@ func (s *Storage) SaveState(term, vote uint64) error {
 // changed afterwards, so it can be handed to another goroutine.
 func (s *Storage) Disks() map[uint64]uint64 { return s.disks }
 
-// SaveDisk durably remembers the number of a node's disk.
+// SaveDisk durably remembers the number of a node's disk. An append could cost what
+// shares its sector, on a drive that destroys the sector it is writing when the power
+// goes (docs/BUGS.md §36). This happens once for each node, so it can afford to write
+// the whole log to a new file instead.
 func (s *Storage) SaveDisk(node, disk uint64) error {
 	r := diskRecord{node, disk}
-	if err := s.appendAndSync(encodeDisk(r)); err != nil {
+	size, err := s.f.Size()
+	if err != nil {
+		return fmt.Errorf("storage: stat: %w", err)
+	}
+	b := make([]byte, size)
+	if size > 0 {
+		if _, err := s.f.ReadAt(b, 0); err != nil {
+			return fmt.Errorf("storage: read log: %w", err)
+		}
+	}
+	if tmp, werr := s.writeNewLog(append(b, encodeDisk(r)...)); werr != nil {
+		log.Printf("storage: WARNING: no copy of %s could be made, so the number of node %d's disk is appended, and a power cut during that could damage the log: %v", s.path, node, werr)
+		err = s.appendAndSync(encodeDisk(r))
+	} else {
+		err = s.replaceLog(tmp)
+	}
+	if err != nil {
 		return err
 	}
 	s.setDisk(r)

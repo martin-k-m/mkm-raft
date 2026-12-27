@@ -78,3 +78,29 @@ func TestSlowestSyncReportsASlowDiskOnce(t *testing.T) {
 		t.Fatalf("nothing was synced since the last call, but it says %v", got)
 	}
 }
+
+// syncedDirs remembers which directories were synced.
+type syncedDirs struct {
+	osFS
+	dirs *[]string
+}
+
+func (s syncedDirs) SyncDir(dir string) error {
+	*s.dirs = append(*s.dirs, dir)
+	return s.osFS.SyncDir(dir)
+}
+
+// A new log is lost in a power cut if its name is not durable. The first disk number
+// makes it durable too, but not when it has to be appended.
+func TestOpenSyncsTheDirectoryOfTheLog(t *testing.T) {
+	dir := t.TempDir()
+	var dirs []string
+	s, err := OpenFS(syncedDirs{dirs: &dirs}, filepath.Join(dir, "node-1.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if len(dirs) != 1 || dirs[0] != dir {
+		t.Fatalf("directories synced: %q, want %q", dirs, dir)
+	}
+}

@@ -153,6 +153,8 @@ UNIT_TEST_ONLY = {
     "stranger's rejection answered from an impossible index",
     "directory fsync error dropped",
     "new data directory's name not synced",
+    # On its first start a node also renames a log with its disk's number into place.
+    "new log file's directory entry not synced",
     # The simulated disk loses writes. It does not damage what it has kept.
     "log cut at a damaged record although a later write follows",
     # These two only cost time, and the simulator checks answers, not speed.
