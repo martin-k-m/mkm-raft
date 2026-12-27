@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  # No branch filter: a stacked pull request targets the branch below it rather
+  # than main, and filtering on main meant those ran no checks at all.
+  pull_request:
+
+jobs:
+  check:
+    name: fmt · vet · test · build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: true
+
+      - name: Formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      # The whole suite, chaos runs included, takes well under a minute on a
+      # laptop, so nothing is gated out of CI. The one test that opts out of
+      # -short is TestLinearizabilityAcrossFaultInjectedSchedules; it runs here.
+      - name: Tests
+        run: go test ./... -race -timeout 10m
+
+      - name: Build
+        run: go build -o quorum ./cmd/quorum
+
+      # `quorum` with no recognised subcommand prints usage and exits 2, so
+      # this checks the output rather than the status.
+      - name: CLI smoke test
+        run: "./quorum --help 2>&1 | grep -q '^usage: quorum'"
+
+      # Real processes on loopback: kill the leader, restart it, read every
+      # acknowledged write back. Its timings on a shared runner mean little.
+      - name: Demo (short)
+        run: go run ./cmd/demo -short
+        timeout-minutes: 5
+
+  # Renames are made durable by a different call on Windows.
+  windows:
+    name: storage · Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: true
+
+      - name: Storage tests
+        run: go test ./internal/storage -v
+
+  # Power cuts between disk operations, over the real server, storage and Raft
+  # code. A failure names its seed; see EXPLAIN.md to rerun it.
+  simulator:
+    name: crash simulator · planted bugs
+    runs-on: ubuntu-latest
+    # 16 to over 45 minutes: each log write is a full block, and runners vary.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: true
+
+      - name: Crash simulator
+        # Five kinds of schedule.
+        run: go test ./internal/server/ -run TestSim -v -count=1 -quorum.sim.seeds=20000 -timeout 25m
+
+      # A clean run means something only if the same run reports the bugs.
+      - name: Every planted bug is caught
+        run: python3 tools/planted_bugs.py --seeds 5000
+
+      - name: The figure matches the saved numbers
+        run: |
+          python3 bench/compaction.py --draw
+          git diff --exit-code docs/img/compaction.svg
+
+  # The dashboard is its own Go module and an npm package, so the job above does
+  # not see it.
+  dashboard:
+    name: dashboard · go · web · images
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: quorum
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 1s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: dashboard/go.mod
+          cache-dependency-path: dashboard/go.sum
+
+      - name: Go vet and tests, Postgres included
+        working-directory: dashboard
+        env:
+          TEST_DATABASE_URL: postgres://postgres:quorum@localhost:5432/postgres
+        run: |
+          go vet ./...
+          go test ./... -race -v -timeout 5m
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/web/package-lock.json
+
+      - name: Web tests, type check and build
+        working-directory: dashboard/web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Images build
+        run: docker compose build
