@@ -1101,8 +1101,8 @@ it is asked to be.
 - A normal write. A new entry goes right behind the last one, often into the same sector. The
   same kind of drive can take the last acknowledged entry with it. In the model it did so in
   200 of 200 runs. `TestAPowerCutDuringAnAppendLosesNothing` shows it, with `-quorum.open`.
-  While the log is shorter than a sector, that can also take the number of the node's own disk
-  (§38). The node then gets a new number, and stops when a node that knows the old one tells it.
+  If that sector holds the number of the node's own disk (a short new log, or one just upgraded),
+  the cut can take the number too (§38). The node then gets a new number, and stops when a node that knows the old one tells it.
 - A start on a disk without room for a second copy still writes in place. If a power cut
   damages the log then, the next start can lose entries or refuse (§37).
 - The drive is a model. No real drive was tested.
