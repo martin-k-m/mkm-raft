@@ -32,8 +32,8 @@ milestones are done, and they ship together as 0.1.0.
 ### Fixed
 
 - A node with an empty disk under its old id could help elect a leader that overwrote
-  committed entries. The other nodes now recognise it and ignore it. One case is left, where
-  no node in reach had heard of the old disk. See [docs/BUGS.md](docs/BUGS.md) §38.
+  committed entries. Nodes that had heard of the old disk now ignore it. One case is left, where
+  it hears first from a node that never heard of the old disk. See [docs/BUGS.md](docs/BUGS.md) §38.
 - `quorum put` with an unquoted space in the value, or without `-value`, stored the wrong
   value and printed ok. Leftover arguments are now refused by every subcommand. See
   [docs/BUGS.md](docs/BUGS.md) §32.
