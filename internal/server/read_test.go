@@ -49,7 +49,7 @@ func TestACutOffLeaderNeverAnswersARead(t *testing.T) {
 		other = w.voters[1]
 	}
 	for at := range 300 {
-		late := raft.Message{Type: raft.MsgAppResp, From: other, To: old.id, Term: old.srv.node.Term()}
+		late := raft.Message{Type: raft.MsgAppResp, From: other, To: old.id, Term: old.srv.node.Term(), Disks: w.nodes[other].srv.store.Disks()}
 		w.net = append(w.net, simFlight{at: w.tick + at, m: late})
 	}
 	before := get(old) // asked before there is a newer leader

@@ -21,6 +21,10 @@ milestones are done, and they ship together as 0.1.0.
 - The log file has a new record type, 5, for the first entry of each write. Old data
   directories open as before. An older version cannot open a log that this one has written
   to.
+- A node that comes back with an empty disk under its old id now stops with an error. It
+  needs a new id. See [docs/BUGS.md](docs/BUGS.md) §38.
+- The log file has a new record type, 6, for the number of a disk. Old data directories open
+  as before. An older version cannot open a log that this one has written to.
 - Reads no longer write a log entry. The leader confirms with a majority that it
   still leads, once for all waiting reads. 3 nodes on loopback, 64 clients: 525
   reads/s with one log entry and fsync per read, 36,703 with batched `ReadIndex`.
@@ -37,6 +41,9 @@ milestones are done, and they ship together as 0.1.0.
 - One damaged byte in the middle of a log made a node start without every entry after it. It
   now refuses to start and leaves the log alone. A write cut short by a crash is still
   dropped, and the node starts. See [docs/BUGS.md](docs/BUGS.md) §37.
+- A node with an empty disk under its old id could help elect a leader that overwrote
+  committed entries. Nodes that had heard of the old disk now ignore it. One case is left, where
+  it hears first from a node that never heard of the old disk. See [docs/BUGS.md](docs/BUGS.md) §38.
 - `quorum put` with an unquoted space in the value, or without `-value`, stored the wrong
   value and printed ok. Leftover arguments are now refused by every subcommand. See
   [docs/BUGS.md](docs/BUGS.md) §32.

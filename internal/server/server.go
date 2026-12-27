@@ -175,6 +175,7 @@ type Server struct {
 
 	lastApplied uint64
 	reads       []pendingRead
+	strangers   map[uint64]bool // nodes already reported for a changed disk
 
 	inbox      chan raft.Message
 	proposeCh  chan proposeReq
@@ -329,6 +330,10 @@ func New(cfg Config) (_ *Server, err error) {
 		transferCh:  make(chan transferReq),
 		stopCh:      make(chan struct{}),
 		doneCh:      make(chan struct{}),
+		strangers:   map[uint64]bool{},
+	}
+	if err := s.nameDisk(); err != nil {
+		return nil, err
 	}
 	s.publishStatus()
 	return s, nil
@@ -658,6 +663,9 @@ func (s *Server) tick() {
 }
 
 func (s *Server) deliver(m raft.Message) {
+	if !s.fromKnownDisk(m) {
+		return
+	}
 	before := s.snapshot()
 	s.node.Step(m)
 	s.afterStep(before)
@@ -897,6 +905,7 @@ func (s *Server) afterStep(before logSnapshot) {
 
 func (s *Server) sendQueued() {
 	for _, m := range s.node.ReadMessages() {
+		m.Disks = s.store.Disks()
 		s.send(m)
 	}
 }

@@ -95,6 +95,41 @@ func TestDamageBeforeTheLastWriteStopsTheStart(t *testing.T) {
 	})
 }
 
+// noCopyFS has no room for a second copy of the log, so a start writes in place.
+type noCopyFS struct{ osFS }
+
+func (noCopyFS) OpenFile(name string, flag int) (File, error) {
+	if strings.HasSuffix(name, ".tmp") {
+		return nil, errors.New("no room")
+	}
+	return osFS{}.OpenFile(name, flag)
+}
+
+func TestDamageBeforeTheLastWriteStopsAnInPlaceStart(t *testing.T) {
+	path, raw, said := damagedLog(t, func(b []byte) []byte { b[oneRecord+12] ^= 1; return b })
+	n, err := tryRecover(t, noCopyFS{}, path)
+	if !strings.Contains(said.String(), "written over in place") {
+		t.Fatalf("this start was not in place: %q", said)
+	}
+	if err == nil {
+		t.Fatalf("it started, with %d entries", n)
+	}
+	if now, rerr := os.ReadFile(path); rerr != nil || !bytes.Equal(now, raw) {
+		t.Fatalf("it refused to start and changed the log anyway (%v)", rerr)
+	}
+}
+
+// The number of a disk is a write of its own too. In a log from an older version it
+// is the first write that shows the entries before it were synced.
+func TestDamageBeforeADiskNumberStopsTheStart(t *testing.T) {
+	path, raw, _ := damagedLog(t, func([]byte) []byte {
+		b := encodeEntry(raft.Entry{Term: 1, Index: 1, Data: []byte("value")})
+		b[12] ^= 1
+		return append(b, encodeDisk(diskRecord{1, 7})...)
+	})
+	refuses(t, path, raw)
+}
+
 // Everything in a compacted log was synced before it became the log.
 func TestDamageInACompactedLogStopsTheStart(t *testing.T) {
 	path, _, _ := damagedLog(t, func(b []byte) []byte { return b })

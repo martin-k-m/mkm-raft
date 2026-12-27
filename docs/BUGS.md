@@ -663,7 +663,9 @@ happen there.
 
 **Fix:** fsync the directory when the log is opened.
 
-Put back, the crash simulator reports it in 1,908 of 5,000 schedules.
+Put back, the crash simulator reported it in 1,908 of 5,000 schedules. Since §38 it no longer
+does: on its first start a node saves its disk's number by renaming a new log into place, and that
+makes the name durable too. A unit test catches it now.
 
 ## 15. A discarded write kept its caller waiting for ever
 
@@ -1099,7 +1101,10 @@ it is asked to be.
 - A normal write. A new entry goes right behind the last one, often into the same sector. The
   same kind of drive can take the last acknowledged entry with it. In the model it did so in
   200 of 200 runs. `TestAPowerCutDuringAnAppendLosesNothing` shows it, with `-quorum.open`.
-- A start on a disk without room for a second copy still writes in place.
+  If that sector holds the number of the node's own disk (a short new log, or one just upgraded),
+  the cut can take the number too (§38). The node then gets a new number, and stops when a node that knows the old one tells it.
+- A start on a disk without room for a second copy still writes in place. If a power cut
+  damages the log then, the next start can lose entries or refuse (§37).
 - The drive is a model. No real drive was tested.
 
 ## 37. Damage in the middle of a log dropped every entry after it
@@ -1113,19 +1118,24 @@ In a log of ten entries, each synced before the next, changing any one byte of t
 made the node start with entries missing: 315 of 315 bytes tried.
 
 **Fix:** a write starts only after everything before it was synced. So if a later write
-follows a damaged record, that record was once whole on the disk, and no crash did this. The
-node then refuses to start, names the byte, and leaves the log as it was. To see where a
+follows a damaged record, that record was once whole on the disk, and no crash did this,
+except a power cut during an in-place start (§36). The node then refuses to start either
+way, names the byte, and leaves the log as it was. To see where a
 write starts, the first entry of each write now has its own record type, 5. One write
 can hold many entries, and a power cut may keep the last of them and lose the first. That
 still counts as a torn write, and the node starts. The simulated disk now does this too.
 Pinned by `internal/storage/cut_test.go`, which damages every byte before the last write.
 
 **What to do with such a node:** restore the file, or replace the node by one with a new id and an
-empty disk. Cutting the file at the named byte makes it start as before, without the entries
-it lost. That can lose committed data.
+empty disk. Cutting the file at the named byte makes it start without the entries it lost.
+That can lose committed data. If the cut also removes the number of the node's disk (§38), the
+node gets a new number, and it stops as soon as a node that knows the old one tells it. In a new
+data directory the number is at the start of the log. In one from before §38 it comes after the old
+entries, until the log is next compacted.
 
 **Old data directories** open as before. **Going back** to an older version does not work once
-the new one has written an entry: the old one stops with "unknown record type 5".
+the new one has written an entry: the old one stops with "unknown record type 5". Since §38
+one start of the new version is enough for that, and the type is 6.
 
 **Not covered:**
 
@@ -1136,6 +1146,49 @@ the new one has written an entry: the old one stops with "unknown record type 5"
 - If a torn write holds a value that itself contains the bytes of a whole log record, the
   node may refuse to start when it could have.
 - The node does not fetch what it lost from the others.
+
+## 38. A node with an empty disk under its old id could overwrite committed entries
+
+A node that lost its disk and came back under its old id had forgotten its votes and its
+entries, and the others still counted it as before. Take three nodes. Node 3 is cut off,
+nodes 1 and 2 commit a write, and node 2 gets an empty disk. If node 1 is now cut off, nodes 2
+and 3 are a majority, and neither has the write. They elected a leader and put something else in its
+place. The same could happen when a removed node was wiped and started to join again.
+
+Known since 24 December 2026, with a test that was skipped because the code could not check for it.
+
+**Fix:** when a node first starts on a disk, it gives the disk a random number and
+keeps it in the log. Every message carries the numbers its sender knows, for all nodes. A
+node saves the first number it hears for each id. After that it ignores messages from
+that id with another number, or with none. A node that is told its own id belongs to
+another disk stops with an error. The old directory or a new id fixes it.
+
+Pinned by `internal/server/wiped_disk_test.go`. `TestSimWipedDisks` also takes a disk away in
+the middle of random crashes and partitions. Of 3,000 schedules, 126 reported a violation with the
+check switched off, and 0 with it.
+
+**What changes for a user:** replacing a disk and starting the node again under its old id used
+to work most of the time. Now the node stops. It needs a new id, which the other nodes must have in
+their address list. Data directories from before open as they are and get their number on
+the next start. An older version cannot open a log once this version has written to it: it stops with
+"unknown record type 6".
+
+**Not covered:**
+
+- If the wiped node hears from a node that never heard of the old disk before it hears from one
+  that did, it looks like a node that starts for the first time, and the write above can still be
+  lost. Keeping a node that knew the old disk up does not prevent it. Example with none in reach:
+  node 3 was cut off since its own first start. `TestReplacedDiskNobodyInReachKnew` shows that
+  case, with `-quorum.open`.
+- Nodes that run an older version neither send nor check the numbers. The protection is
+  complete only when all nodes run this version and have heard from the leader once.
+- Saving a number writes the log to a new file, as a start does (§36), so a power cut then
+  costs nothing. Without room for a second copy the number is appended, and on a drive that
+  destroys the sector it is writing, a power cut then can lose acknowledged entries.
+- A data directory put back from an old backup has the right number and old contents. That is not
+  noticed.
+- If a wiped node reaches a node that never knew the old disk, that node saves the new
+  number. The old disk is then refused when it comes back.
 
 ## What has not been found
 

@@ -7,12 +7,14 @@
 // The record format and recovery discipline are deliberately the same shape
 // as strata's write-ahead log (github.com/martin-k-m/strata,
 // internal/wal.WriteAheadLog): each record is length-prefixed and CRC-checked,
-// and a crash can only ever tear the *last* write because every write is synced
+// and a crash can normally only tear the *last* write because every write is synced
 // before the next one starts. Recovery reads whole, checksum-valid records until
 // it hits one that is short or fails its CRC. If that is in the last write, it
 // truncates the file to the last good record: turning "refuses to open after a
 // hard kill" into "loses at most the one write that was in flight." If a later
 // write follows, the file was damaged after it was synced, and recovery refuses.
+// A crash does that in one case only: the power goes during a start that writes the
+// log in place, on a drive that destroys the sector it is writing (docs/BUGS.md §36).
 //
 // This package does not know about the Raft protocol beyond the shape of an
 // entry; it has no opinion about elections or commitment. It is deliberately
@@ -48,9 +50,11 @@ const (
 	recTypedEntry recordType = 4
 	// recFirstEntry is a recTypedEntry that starts a write. A write starts only
 	// after everything before it was synced, so this record says that all of the
-	// file above it was once safe on the disk. State and truncate records say the
-	// same, since each is a write of its own.
+	// file above it was once safe on the disk. State, truncate and disk records
+	// say the same: nothing else is written until each is synced.
 	recFirstEntry recordType = 5
+	// recDisk is the number of the disk a node id was first seen with.
+	recDisk recordType = 6
 )
 
 // Storage is a durable log backed by a single file. It is not safe for
@@ -60,7 +64,8 @@ type Storage struct {
 	fs      FS
 	f       File
 	slowest *atomic.Int64
-	path    string // kept so Compact can rewrite the file and SaveSnapshot can sit beside it
+	disks   map[uint64]uint64 // node id to disk number; never changed, only replaced
+	path    string            // kept so Compact can rewrite the file and SaveSnapshot can sit beside it
 	// locked keeps other processes away from the log. It is a file of its own
 	// because Compact replaces the log. Nil on a caller's disk.
 	locked *os.File
@@ -115,8 +120,9 @@ func (s *Storage) SlowestSync() time.Duration { return time.Duration(s.slowest.S
 
 // Recover replays every whole, checksum-valid record in file order, drops what
 // a crash left of the last write, and positions the file to append after the last
-// good record. If a damaged record has a later write behind it, no crash did that:
-// Recover returns an error and leaves the log as it is. It returns the most
+// good record. If a damaged record has a later write behind it, no crash did that,
+// except a power cut during an in-place start (see recoverInPlace): Recover returns
+// an error and leaves the log as it is. It returns the most
 // recently persisted term and vote (the zero value of each if none was ever
 // saved) and the log as of the last good record. What it drops is kept in a file
 // beside the log; see keepCut. A truncate record removes
@@ -214,6 +220,7 @@ func (s *Storage) recoverInPlace(size int64, why error) (term, vote uint64, entr
 func (s *Storage) replay(size int64, out io.Writer) (term, vote uint64, entries []raft.Entry, end int64, err error) {
 	fail := func(err error) (uint64, uint64, []raft.Entry, int64, error) { return 0, 0, nil, 0, err }
 	var good []byte // whole records, not written to out yet
+	s.disks = nil
 
 	var pos int64
 	for pos+8 <= size {
@@ -247,6 +254,8 @@ func (s *Storage) replay(size int64, out io.Writer) (term, vote uint64, entries 
 		switch r := rec.(type) {
 		case stateRecord:
 			term, vote = r.term, r.vote
+		case diskRecord:
+			s.setDisk(r)
 		case raft.Entry:
 			entries = append(entries, r)
 		case truncateRecord:
@@ -300,7 +309,7 @@ func (s *Storage) checkCut(pos, size int64) error {
 func laterWrite(b []byte) int {
 	for i := 1; i+8 < len(b); i++ {
 		switch recordType(b[i+8]) {
-		case recState, recTruncate, recFirstEntry:
+		case recState, recTruncate, recFirstEntry, recDisk:
 		default:
 			continue
 		}
@@ -371,6 +380,49 @@ func (s *Storage) SaveState(term, vote uint64) error {
 	return s.appendAndSync(encodeState(term, vote))
 }
 
+// Disks returns the disk number remembered for each node id. The map is not
+// changed afterwards, so it can be handed to another goroutine.
+func (s *Storage) Disks() map[uint64]uint64 { return s.disks }
+
+// SaveDisk durably remembers the number of a node's disk. An append could cost what
+// shares its sector, on a drive that destroys the sector it is writing when the power
+// goes (docs/BUGS.md §36). This happens once for each node, so it can afford to write
+// the whole log to a new file instead.
+func (s *Storage) SaveDisk(node, disk uint64) error {
+	r := diskRecord{node, disk}
+	size, err := s.f.Size()
+	if err != nil {
+		return fmt.Errorf("storage: stat: %w", err)
+	}
+	b := make([]byte, size)
+	if size > 0 {
+		if _, err := s.f.ReadAt(b, 0); err != nil {
+			return fmt.Errorf("storage: read log: %w", err)
+		}
+	}
+	if tmp, werr := s.writeNewLog(append(b, encodeDisk(r)...)); werr != nil {
+		log.Printf("storage: WARNING: no copy of %s could be made, so the number of node %d's disk is appended, and a power cut during that could damage the log: %v", s.path, node, werr)
+		err = s.appendAndSync(encodeDisk(r))
+	} else {
+		err = s.replaceLog(tmp)
+	}
+	if err != nil {
+		return err
+	}
+	s.setDisk(r)
+	return nil
+}
+
+func (s *Storage) setDisk(r diskRecord) {
+	next := map[uint64]uint64{r.node: r.disk}
+	for id, d := range s.disks {
+		if id != r.node {
+			next[id] = d
+		}
+	}
+	s.disks = next
+}
+
 // AppendEntries durably persists new log entries, in order, in a single
 // fsynced write. Must happen before a leader counts them toward a quorum or a
 // follower acks them.
@@ -420,6 +472,7 @@ func (s *Storage) Close() error {
 
 type stateRecord struct{ term, vote uint64 }
 type truncateRecord struct{ fromIndex uint64 }
+type diskRecord struct{ node, disk uint64 }
 
 func frame(t recordType, payload []byte) []byte {
 	body := make([]byte, 1+len(payload))
@@ -438,6 +491,13 @@ func encodeState(term, vote uint64) []byte {
 	binary.BigEndian.PutUint64(p[0:8], term)
 	binary.BigEndian.PutUint64(p[8:16], vote)
 	return frame(recState, p)
+}
+
+func encodeDisk(r diskRecord) []byte {
+	p := make([]byte, 16)
+	binary.BigEndian.PutUint64(p[0:8], r.node)
+	binary.BigEndian.PutUint64(p[8:16], r.disk)
+	return frame(recDisk, p)
 }
 
 func encodeEntry(e raft.Entry) []byte      { return encodeEntryAs(recTypedEntry, e) }
@@ -513,6 +573,12 @@ func decode(payload []byte) (any, error) {
 			return nil, fmt.Errorf("truncate record: want 8 bytes, got %d", len(p))
 		}
 		return truncateRecord{fromIndex: binary.BigEndian.Uint64(p)}, nil
+	case recDisk:
+		p := payload[1:]
+		if len(p) != 16 {
+			return nil, fmt.Errorf("disk record: want 16 bytes, got %d", len(p))
+		}
+		return diskRecord{node: binary.BigEndian.Uint64(p[0:8]), disk: binary.BigEndian.Uint64(p[8:16])}, nil
 	default:
 		return nil, fmt.Errorf("unknown record type %d", payload[0])
 	}

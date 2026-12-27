@@ -4,8 +4,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/martin-k-m/quorum/internal/raft"
 )
@@ -72,18 +74,16 @@ func (s *Storage) LoadSnapshot() (*raft.Snapshot, error) {
 }
 
 // Compact rewrites the log with only the entries above fromIndex, plus the
-// current term and vote, and swaps it into place atomically. This is what
+// current term and vote and the disk numbers, and swaps it into place atomically. This is what
 // actually bounds the disk: recording the compaction in the append-only log
 // would leave every byte it was meant to reclaim exactly where it was.
 //
 // The caller must have written the snapshot first.
 func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error {
-	tmp := s.path + ".tmp"
-	f, err := s.fs.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR)
-	if err != nil {
-		return fmt.Errorf("storage: create log temp: %w", err)
-	}
 	buf := encodeState(term, vote)
+	for _, id := range slices.Sorted(maps.Keys(s.disks)) {
+		buf = append(buf, encodeDisk(diskRecord{id, s.disks[id]})...)
+	}
 	for _, e := range keep {
 		if e.Index <= fromIndex {
 			continue
@@ -92,18 +92,32 @@ func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error
 		// the log once all of it is synced.
 		buf = append(buf, encodeFirstEntry(e)...)
 	}
-	if _, err := f.Write(buf); err != nil {
+	tmp, err := s.writeNewLog(buf)
+	if err != nil {
+		return err
+	}
+	return s.replaceLog(tmp)
+}
+
+// writeNewLog writes and syncs b to a new file, for replaceLog. The log is untouched.
+func (s *Storage) writeNewLog(b []byte) (tmp string, err error) {
+	tmp = s.path + ".tmp"
+	f, err := s.fs.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR)
+	if err != nil {
+		return "", fmt.Errorf("storage: create new log: %w", err)
+	}
+	if _, err := f.Write(b); err != nil {
 		giveBack(f)
-		return fmt.Errorf("storage: write compacted log: %w", err)
+		return "", fmt.Errorf("storage: write new log: %w", err)
 	}
 	if err := f.Sync(); err != nil {
 		giveBack(f)
-		return fmt.Errorf("storage: fsync compacted log: %w", err)
+		return "", fmt.Errorf("storage: fsync new log: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("storage: close compacted log: %w", err)
+		return "", fmt.Errorf("storage: close new log: %w", err)
 	}
-	return s.replaceLog(tmp)
+	return tmp, nil
 }
 
 // replaceLog renames tmp, which must be synced and closed, over the log, and
