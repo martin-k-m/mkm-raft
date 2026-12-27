@@ -93,7 +93,9 @@ func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error
 		if e.Index <= fromIndex {
 			continue
 		}
-		buf = append(buf, encodeEntry(e)...)
+		// Every entry here counts as the start of a write: the file only becomes
+		// the log once all of it is synced.
+		buf = append(buf, encodeFirstEntry(e)...)
 	}
 	if _, err := f.Write(buf); err != nil {
 		giveBack(f)
@@ -106,7 +108,12 @@ func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("storage: close compacted log: %w", err)
 	}
+	return s.replaceLog(tmp)
+}
 
+// replaceLog renames tmp, which must be synced and closed, over the log, and
+// carries on in it.
+func (s *Storage) replaceLog(tmp string) error {
 	// The live handle has to go before the rename. Windows refuses to replace a
 	// file that is open, and on Linux holding it would leave the Storage writing
 	// into a file with no name. Reopening the original on a failed rename is
@@ -117,19 +124,19 @@ func (s *Storage) Compact(fromIndex, term, vote uint64, keep []raft.Entry) error
 	if err := s.fs.Rename(tmp, s.path); err != nil {
 		reopened, rerr := s.fs.OpenFile(s.path, os.O_CREATE|os.O_RDWR)
 		if rerr != nil {
-			return fmt.Errorf("storage: rename compacted log into place: %w (and the original could not be reopened: %v)", err, rerr)
+			return fmt.Errorf("storage: rename new log into place: %w (and the original could not be reopened: %v)", err, rerr)
 		}
 		reopened.Seek(0, 2)
 		s.f = reopened
-		return fmt.Errorf("storage: rename compacted log into place: %w", err)
+		return fmt.Errorf("storage: rename new log into place: %w", err)
 	}
 	swapped, err := s.fs.OpenFile(s.path, os.O_CREATE|os.O_RDWR)
 	if err != nil {
-		return fmt.Errorf("storage: reopen compacted log: %w", err)
+		return fmt.Errorf("storage: reopen new log: %w", err)
 	}
 	if _, err := swapped.Seek(0, 2); err != nil {
 		swapped.Close()
-		return fmt.Errorf("storage: seek to end of compacted log: %w", err)
+		return fmt.Errorf("storage: seek to end of new log: %w", err)
 	}
 	s.f = swapped
 	return s.fs.SyncDir(filepath.Dir(s.path))

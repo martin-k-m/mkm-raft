@@ -129,7 +129,8 @@ func filledLog(t *testing.T, disk *simDisk, entries int) raft.Message {
 	return app
 }
 
-// A start needs no room for a second copy of the log.
+// Without room for a second copy of the log a node still starts, by writing the
+// log over in place.
 func TestANodeStartsOnAnAlmostFullDisk(t *testing.T) {
 	disk := newSimDisk(rand.New(rand.NewSource(1)))
 	filledLog(t, disk, 100)
@@ -164,14 +165,15 @@ func TestACompactionThatFindsNoRoomGivesItBack(t *testing.T) {
 	}
 }
 
-// Where a directory cannot be synced, a rename may never become durable. A start
-// must not depend on one, or a later power cut takes everything written since.
-func TestAStartDoesNotDependOnARename(t *testing.T) {
+// Where a directory cannot be synced, a start is only safe if the rename that puts
+// the copied log into place is durable by itself, which this project asks of
+// Windows. Otherwise a later power cut takes everything written since.
+func TestAStartWithoutDirectorySyncKeepsLaterEntries(t *testing.T) {
 	lost := 0
 	for seed := range int64(200) {
 		disk := newSimDisk(rand.New(rand.NewSource(seed)))
 		filledLog(t, disk, 3)
-		disk.noDirSync = true
+		disk.noDirSync, disk.durableRename = true, true
 
 		srv, sent := processCrashRun(t, disk) // a plain restart
 		srv.deliver(raft.Message{

@@ -39,7 +39,8 @@ thrown away, and the log is rewritten before the node runs.
   reordered and replayed. Partitions come and go. Leadership is handed over.
   In a third of runs the membership changes and learners join.
 - **A fake disk** (`sim_disk_test.go`). It loses power between any two
-  operations. Bytes that were not fsynced may be gone, half written or zero. A new or
+  operations. Bytes that were not fsynced may be gone, half written or zero, also with
+  later bytes of the same write in place. A new or
   renamed file whose directory was not fsynced may not be there, and two such
   renames may persist in either order.
 - **Two kinds of crash.** A power cut loses unsynced writes. In other crashes

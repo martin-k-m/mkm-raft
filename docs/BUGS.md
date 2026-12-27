@@ -812,7 +812,7 @@ and started again read its log back, synced it (§18), and stood by entries and
 votes that were not on disk. A power cut then lost them.
 
 **Fix:** recovery writes every record back over itself and syncs that, which makes the
-system write the bytes again. The first version wrote a new file and renamed it.
+system write the bytes again. (§36 replaced this with a new file.) The first version wrote a new file and renamed it.
 Review caught two faults in that: a node could not start on a disk without room for a
 second copy, and on Windows, where a directory cannot be synced, a power cut could
 take the renamed file with everything written since.
@@ -1044,7 +1044,8 @@ Found by review on 25 December 2026.
 first saves them in a file beside the log, `node-1.log.cut-<offset>-<checksum>`. If they
 cannot be saved, for example on a full disk, the warning says so and the node starts
 anyway, because a crash in the middle of a write must not stop a restart. Pinned by
-`internal/storage/cut_test.go`.
+`internal/storage/cut_test.go`. (§37 goes further: with a later write behind the damage, the
+node no longer starts.)
 
 **Not covered:** the node starts without the entries it lost, and has forgotten any vote
 recorded among them. If a majority needs what it once acknowledged, committed data can be
@@ -1072,6 +1073,76 @@ message again over a new one. Pinned by `internal/server/stuck_connection_test.g
 seconds for 1 MB, and 27 minutes for a snapshot of 100 MB. On a link slower than 64 KB/s a
 large snapshot is given up before it has arrived, every time.
 
+## 36. A power cut during a restart could damage old entries
+
+A start writes the whole log again before it trusts it (§18, §23). It wrote it over
+itself. Some drives destroy the sector they are writing when the power goes. So a power cut
+during a start could destroy entries that had been safe on the disk for a long time.
+Recovery then cut the log there and lost everything after it too.
+
+Known since 24 December 2026. The simulated disk can now destroy one sector that it was
+writing. With that, a power cut before the final fsync of a start lost acknowledged
+entries in 50 of 50 runs.
+
+**Fix:** recovery writes the records to a new file, syncs it, and renames it over the
+log. The old log is not touched before the new one is complete. In the same test, with the
+power cut at every disk operation of a start, 0 of 300 runs lose an entry. Pinned by
+`internal/server/ruined_sector_test.go`.
+
+An earlier version of the fix for §23 also used a new file, and was dropped for two
+reasons. Without room for a second copy the node could not start. Now it falls back to
+writing in place and logs a warning. And on Windows the rename was not durable. Since §28
+it is asked to be.
+
+**Not covered:**
+
+- A normal write. A new entry goes right behind the last one, often into the same sector. The
+  same kind of drive can take the last acknowledged entry with it. In the model it did so in
+  200 of 200 runs. `TestAPowerCutDuringAnAppendLosesNothing` shows it, with `-quorum.open`.
+- A start on a disk without room for a second copy still writes in place. If a power cut
+  damages the log then, the next start can lose entries or refuse (§37).
+- The drive is a model. No real drive was tested.
+
+## 37. Damage in the middle of a log dropped every entry after it
+
+After §34 a node with a damaged byte in the middle of its log still started without the
+entries behind it, acknowledged ones too. It only said so. Recovery could not tell
+damage from a crash in the middle of the last write, which is normal and must not stop a
+start.
+
+In a log of ten entries, each synced before the next, changing any one byte of the first nine
+made the node start with entries missing: 315 of 315 bytes tried.
+
+**Fix:** a write starts only after everything before it was synced. So if a later write
+follows a damaged record, that record was once whole on the disk, and no crash did this,
+except a power cut during an in-place start (§36). The node then refuses to start either
+way, names the byte, and leaves the log as it was. To see where a
+write starts, the first entry of each write now has its own record type, 5. One write
+can hold many entries, and a power cut may keep the last of them and lose the first. That
+still counts as a torn write, and the node starts. The simulated disk now does this too.
+Pinned by `internal/storage/cut_test.go`, which damages every byte before the last write.
+
+**What to do with such a node:** restore the file, or replace the node by one with a new id and an
+empty disk. Cutting the file at the named byte makes it start without the entries it lost.
+That can lose committed data. If the cut also removes the number of the node's disk (§38), the
+node gets a new number, and it stops as soon as a node that knows the old one tells it. In a new
+data directory the number is at the start of the log. In one from before §38 it comes after the old
+entries, until the log is next compacted.
+
+**Old data directories** open as before. **Going back** to an older version does not work once
+the new one has written an entry: the old one stops with "unknown record type 5". Since §38
+one start of the new version is enough for that, and the type is 6.
+
+**Not covered:**
+
+- Damage in the last write. It looks like a crash, so it is cut, with the warning and the
+  saved bytes of §34. That write may have been acknowledged.
+- A log written by an older version that ends in several writes of entries only. Damage there is
+  still cut, until the new version has written once.
+- If a torn write holds a value that itself contains the bytes of a whole log record, the
+  node may refuse to start when it could have.
+- The node does not fetch what it lost from the others.
+
 ## 38. A node with an empty disk under its old id could overwrite committed entries
 
 A node that lost its disk and came back under its old id had forgotten its votes and its
@@ -1089,7 +1160,7 @@ that id with another number, or with none. A node that is told its own id belong
 another disk stops with an error. The old directory or a new id fixes it.
 
 Pinned by `internal/server/wiped_disk_test.go`. `TestSimWipedDisks` also takes a disk away in
-the middle of random crashes and partitions. Of 3,000 schedules, 147 reported a violation with the
+the middle of random crashes and partitions. Of 3,000 schedules, 119 reported a violation with the
 check switched off, and 0 with it.
 
 **What changes for a user:** replacing a disk and starting the node again under its old id used

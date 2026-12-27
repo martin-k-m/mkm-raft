@@ -7,11 +7,14 @@
 // The record format and recovery discipline are deliberately the same shape
 // as strata's write-ahead log (github.com/martin-k-m/strata,
 // internal/wal.WriteAheadLog): each record is length-prefixed and CRC-checked,
-// and a crash can only ever tear the *last* record because the process dies
-// mid-write. Recovery reads whole, checksum-valid records until it hits one
-// that is short or fails its CRC, then truncates the file to the last good
-// record — turning "refuses to open after a hard kill" into "loses at most
-// the one write that was in flight."
+// and a crash can normally only tear the *last* write because every write is synced
+// before the next one starts. Recovery reads whole, checksum-valid records until
+// it hits one that is short or fails its CRC. If that is in the last write, it
+// truncates the file to the last good record: turning "refuses to open after a
+// hard kill" into "loses at most the one write that was in flight." If a later
+// write follows, the file was damaged after it was synced, and recovery refuses.
+// A crash does that in one case only: the power goes during a start that writes the
+// log in place, on a drive that destroys the sector it is writing (docs/BUGS.md §36).
 //
 // This package does not know about the Raft protocol beyond the shape of an
 // entry; it has no opinion about elections or commitment. It is deliberately
@@ -23,6 +26,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -44,8 +48,12 @@ const (
 	// replays: those records are all normal entries, which is exactly what
 	// recEntry now decodes to.
 	recTypedEntry recordType = 4
-	// recDisk is the number of the disk a node id was first seen with. Type 5 is
-	// not used here.
+	// recFirstEntry is a recTypedEntry that starts a write. A write starts only
+	// after everything before it was synced, so this record says that all of the
+	// file above it was once safe on the disk. State, truncate and disk records
+	// say the same, since each is a write of its own.
+	recFirstEntry recordType = 5
+	// recDisk is the number of the disk a node id was first seen with.
 	recDisk recordType = 6
 )
 
@@ -110,9 +118,11 @@ func OpenFS(fsys FS, path string) (*Storage, error) {
 // Unlike the rest of Storage it is safe to call from any goroutine.
 func (s *Storage) SlowestSync() time.Duration { return time.Duration(s.slowest.Swap(0)) }
 
-// Recover replays every whole, checksum-valid record in file order, drops a
-// torn or corrupt trailing record left by a crash mid-write, and positions
-// the file to append after the last good record. It returns the most
+// Recover replays every whole, checksum-valid record in file order, drops what
+// a crash left of the last write, and positions the file to append after the last
+// good record. If a damaged record has a later write behind it, no crash did that,
+// except a power cut during an in-place start (see recoverInPlace): Recover returns
+// an error and leaves the log as it is. It returns the most
 // recently persisted term and vote (the zero value of each if none was ever
 // saved) and the log as of the last good record. What it drops is kept in a file
 // beside the log; see keepCut. A truncate record removes
@@ -123,18 +133,93 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("storage: stat: %w", err)
 	}
+	if size == 0 {
+		return 0, 0, nil, nil
+	}
 
-	// Every record is written back over itself before anyone relies on it. What is
-	// read here may never have reached the disk: a process that dies leaves its
-	// writes with the operating system. Syncing alone would not settle it, because
-	// after a failed fsync Linux treats the bytes as written, and reports the next
-	// fsync as fine. Writing them again makes it write them again. The bytes are the
-	// same, so being cut off in the middle changes nothing, and it takes no room and
-	// no rename, unlike a new file.
+	// Every record is written again before anyone relies on it. What is read here
+	// may never have reached the disk: a process that dies leaves its writes with
+	// the operating system. Syncing alone would not settle it, because after a
+	// failed fsync Linux treats the bytes as written, and reports the next fsync as
+	// fine. Writing them again makes it write them again.
+	//
+	// They go to a new file, which replaces the log once it is synced. Writing over
+	// the log itself puts it at risk: a drive that loses power in the middle of a
+	// write may destroy the sector it was writing, with what was there before.
+	tmp := s.path + ".tmp"
+	f, err := s.fs.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR)
+	if err != nil {
+		return s.recoverInPlace(size, err)
+	}
+	out := &logCopy{f: f}
+	term, vote, entries, end, err := s.replay(size, out)
+	if err != nil {
+		giveBack(f)
+		return 0, 0, nil, err
+	}
+	if out.err == nil {
+		out.err = f.Sync()
+	}
+	if out.err != nil {
+		giveBack(f)
+		return s.recoverInPlace(size, out.err)
+	}
+	if err := f.Close(); err != nil {
+		return 0, 0, nil, fmt.Errorf("storage: close recovered log: %w", err)
+	}
+	if end < size {
+		s.keepCut(end, size)
+	}
+	if err := s.replaceLog(tmp); err != nil {
+		return 0, 0, nil, err
+	}
+	return term, vote, entries, nil
+}
+
+// logCopy is the new file Recover fills. It remembers the first failed write and
+// ignores the ones after it, so that replay only reports trouble with the log.
+type logCopy struct {
+	f   File
+	err error
+}
+
+func (c *logCopy) Write(b []byte) (int, error) {
+	if c.err == nil {
+		_, c.err = c.f.Write(b)
+	}
+	return len(b), nil
+}
+
+// recoverInPlace is for when there is no room for a second copy of the log, or it
+// cannot be written for another reason. It writes every record back over itself.
+// The bytes are the same, so being cut off in the middle changes nothing, unless
+// the drive destroys the sector it was writing.
+func (s *Storage) recoverInPlace(size int64, why error) (term, vote uint64, entries []raft.Entry, err error) {
+	log.Printf("storage: WARNING: no copy of %s could be made, so it is written over in place, and a power cut during this start could damage it: %v", s.path, why)
 	if _, err := s.f.Seek(0, 0); err != nil {
 		return 0, 0, nil, fmt.Errorf("storage: seek to the start of the log: %w", err)
 	}
-	var good []byte // whole records, not written back yet
+	term, vote, entries, end, err := s.replay(size, s.f)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	if end < size {
+		s.keepCut(end, size)
+		if err := s.f.Truncate(end); err != nil {
+			return 0, 0, nil, fmt.Errorf("storage: truncate torn tail: %w", err)
+		}
+	}
+	if err := s.f.Sync(); err != nil {
+		return 0, 0, nil, fmt.Errorf("storage: fsync recovered log: %w", err)
+	}
+	return term, vote, entries, nil
+}
+
+// replay reads whole, checksum-valid records up to the first that is not, writes
+// them to out, and returns what they add up to and where they end.
+func (s *Storage) replay(size int64, out io.Writer) (term, vote uint64, entries []raft.Entry, end int64, err error) {
+	fail := func(err error) (uint64, uint64, []raft.Entry, int64, error) { return 0, 0, nil, 0, err }
+	var good []byte // whole records, not written to out yet
 	s.disks = nil
 
 	var pos int64
@@ -143,7 +228,7 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 		// Everything below size is there, so an error is the disk failing and not
 		// the end of the log. Stopping here as if it were would drop the rest.
 		if _, err := s.f.ReadAt(header, pos); err != nil {
-			return 0, 0, nil, fmt.Errorf("storage: read log at offset %d: %w", pos, err)
+			return fail(fmt.Errorf("storage: read log at offset %d: %w", pos, err))
 		}
 		payloadLen := int64(binary.BigEndian.Uint32(header[0:4]))
 		wantCRC := binary.BigEndian.Uint32(header[4:8])
@@ -153,7 +238,7 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 
 		payload := make([]byte, payloadLen)
 		if _, err := s.f.ReadAt(payload, pos+8); err != nil {
-			return 0, 0, nil, fmt.Errorf("storage: read log at offset %d: %w", pos+8, err)
+			return fail(fmt.Errorf("storage: read log at offset %d: %w", pos+8, err))
 		}
 		if crc32.ChecksumIEEE(payload) != wantCRC {
 			break // corrupt tail, or damage further up
@@ -164,7 +249,7 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 			// A whole, checksum-valid record that still fails to decode is a
 			// bug (a version skew or a logic error), not a crash artifact —
 			// unlike a torn or corrupt tail, it is not safe to silently drop.
-			return 0, 0, nil, fmt.Errorf("storage: corrupt record at offset %d: %w", pos, decErr)
+			return fail(fmt.Errorf("storage: corrupt record at offset %d: %w", pos, decErr))
 		}
 		switch r := rec.(type) {
 		case stateRecord:
@@ -183,30 +268,66 @@ func (s *Storage) Recover() (term, vote uint64, entries []raft.Entry, err error)
 		pos += 8 + payloadLen
 		good = append(append(good, header...), payload...)
 		if len(good) >= 1<<20 {
-			if err := s.flushRewrite(&good); err != nil {
-				return 0, 0, nil, err
+			if err := flush(out, &good); err != nil {
+				return fail(err)
 			}
 		}
 	}
 
-	if err := s.flushRewrite(&good); err != nil {
-		return 0, 0, nil, err
-	}
 	if pos < size {
-		s.keepCut(pos, size)
-		if err := s.f.Truncate(pos); err != nil {
-			return 0, 0, nil, fmt.Errorf("storage: truncate torn tail: %w", err)
+		if err := s.checkCut(pos, size); err != nil {
+			return fail(err)
 		}
 	}
-	if err := s.f.Sync(); err != nil {
-		return 0, 0, nil, fmt.Errorf("storage: fsync recovered log: %w", err)
+	if err := flush(out, &good); err != nil {
+		return fail(err)
 	}
-	return term, vote, entries, nil
+	return term, vote, entries, pos, nil
+}
+
+// checkCut returns an error if the log cannot be cut at pos, where a record is
+// damaged, because a write that started after that record was synced follows it.
+// The entries in between were safe on the disk, and this node may have promised
+// others that it holds them.
+func (s *Storage) checkCut(pos, size int64) error {
+	b := make([]byte, size-pos)
+	if _, err := s.f.ReadAt(b, pos); err != nil {
+		return fmt.Errorf("storage: read log at offset %d: %w", pos, err)
+	}
+	next := laterWrite(b)
+	if next < 0 {
+		return nil
+	}
+	return fmt.Errorf("storage: %s is damaged at byte %d (of %d), and a later write follows at byte %d. A crash alone should not cause this. "+
+		"Starting would drop entries this node has acknowledged, so it does not start, and the log is unchanged. "+
+		"Restore the file, or replace this node by one with a new id and an empty disk", s.path, pos, size, pos+int64(next))
+}
+
+// laterWrite finds the first whole record in b, after its first byte, that starts
+// a write, or returns -1. The damage may have hit a length, so where the next
+// record starts is not known, and every offset is tried.
+func laterWrite(b []byte) int {
+	for i := 1; i+8 < len(b); i++ {
+		switch recordType(b[i+8]) {
+		case recState, recTruncate, recFirstEntry, recDisk:
+		default:
+			continue
+		}
+		n := int64(binary.BigEndian.Uint32(b[i:]))
+		if n > int64(len(b)-i-8) {
+			continue
+		}
+		payload := b[i+8:][:n]
+		if _, err := decode(payload); err == nil && crc32.ChecksumIEEE(payload) == binary.BigEndian.Uint32(b[i+4:]) {
+			return i
+		}
+	}
+	return -1
 }
 
 // keepCut saves what Recover is about to cut off to a file beside the log, and
-// says so. A crash can only leave part of the last write there, but a damaged
-// record further up looks the same and takes every record after it along.
+// says so. It is part of the last write, which a crash can leave there. Damage to
+// that write later on looks the same.
 //
 // It does not stop the start: after a crash on a full disk there is no room for
 // the file. The name comes from the bytes, so a crash in here and a new start
@@ -244,8 +365,8 @@ func (s *Storage) saveCut(pos, size int64) (name string, err error) {
 	return name, s.fs.SyncDir(filepath.Dir(s.path))
 }
 
-func (s *Storage) flushRewrite(b *[]byte) error {
-	if _, err := s.f.Write(*b); err != nil {
+func flush(out io.Writer, b *[]byte) error {
+	if _, err := out.Write(*b); err != nil {
 		return fmt.Errorf("storage: rewrite recovered log: %w", err)
 	}
 	*b = (*b)[:0]
@@ -291,7 +412,11 @@ func (s *Storage) AppendEntries(entries ...raft.Entry) error {
 		return nil
 	}
 	frames := make([]byte, 0, 64*len(entries))
-	for _, e := range entries {
+	for i, e := range entries {
+		if i == 0 {
+			frames = append(frames, encodeFirstEntry(e)...)
+			continue
+		}
 		frames = append(frames, encodeEntry(e)...)
 	}
 	return s.appendAndSync(frames)
@@ -356,14 +481,17 @@ func encodeDisk(r diskRecord) []byte {
 	return frame(recDisk, p)
 }
 
-func encodeEntry(e raft.Entry) []byte {
+func encodeEntry(e raft.Entry) []byte      { return encodeEntryAs(recTypedEntry, e) }
+func encodeFirstEntry(e raft.Entry) []byte { return encodeEntryAs(recFirstEntry, e) }
+
+func encodeEntryAs(t recordType, e raft.Entry) []byte {
 	p := make([]byte, 8+8+1+4+len(e.Data))
 	binary.BigEndian.PutUint64(p[0:8], e.Term)
 	binary.BigEndian.PutUint64(p[8:16], e.Index)
 	p[16] = byte(e.Type)
 	binary.BigEndian.PutUint32(p[17:21], uint32(len(e.Data)))
 	copy(p[21:], e.Data)
-	return frame(recTypedEntry, p)
+	return frame(t, p)
 }
 
 func encodeTruncate(fromIndex uint64) []byte {
@@ -404,7 +532,7 @@ func decode(payload []byte) (any, error) {
 			Type:  raft.EntryNormal,
 			Data:  data,
 		}, nil
-	case recTypedEntry:
+	case recTypedEntry, recFirstEntry:
 		p := payload[1:]
 		if len(p) < 21 {
 			return nil, fmt.Errorf("typed entry record: want at least 21 bytes, got %d", len(p))

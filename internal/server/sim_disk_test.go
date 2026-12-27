@@ -19,7 +19,8 @@ import (
 // operations. What survives is only what POSIX promises.
 //
 //   - Bytes written to a file but not fsynced may be lost, or only partly kept.
-//     The file may also have grown without the bytes arriving, and read as zeros.
+//     The file may also have grown without some of the bytes arriving, and read as
+//     zeros there, also with later bytes of the same write in place.
 //   - A file created or renamed but whose directory was not fsynced may not be
 //     there, or may still have its old name. Any of those changes may persist
 //     without the others, except that changes to one name stay in order.
@@ -51,6 +52,9 @@ type simDisk struct {
 	// durableRename makes a rename durable when it returns, which is what this
 	// project asks of Windows. Creating a file is still not durable there.
 	durableRename bool
+	// ruinsSector is a drive that loses the whole sector it is writing when the
+	// power goes, also the bytes in it that were there before.
+	ruinsSector bool
 }
 
 type inode struct {
@@ -59,7 +63,12 @@ type inode struct {
 	// them, and a later fsync reports success, but they never reach the disk.
 	// Linux does this: a page that failed to write is marked clean.
 	lost [][2]int
+	// dirty are the byte ranges written since the last fsync, also those written
+	// again with the same bytes. The drive may be writing any of them at any time.
+	dirty [][2]int
 }
+
+const sector = 512
 
 var (
 	errDisk = errors.New("input/output error")
@@ -161,7 +170,8 @@ func (d *simDisk) reboot() {
 			keep := len(n.synced) + d.rng.Intn(len(n.data)-len(n.synced)+1)
 			n.data = slices.Clone(n.data[:keep])
 			if grown := keep - len(n.synced); grown > 0 && d.rng.Intn(4) == 0 {
-				clear(n.data[len(n.synced)+d.rng.Intn(grown):])
+				hole := n.data[len(n.synced)+d.rng.Intn(grown):]
+				clear(hole[:1+d.rng.Intn(len(hole))])
 			}
 		} else if d.rng.Intn(2) == 0 {
 			n.data = append([]byte(nil), n.synced...) // an unsynced truncate undone
@@ -169,7 +179,34 @@ func (d *simDisk) reboot() {
 		n.synced, n.lost = append([]byte(nil), n.data...), nil
 		d.live[name] = n
 	}
+	if d.ruinsSector {
+		d.ruin()
+	}
 	d.fuse, d.aim = -1, -1
+}
+
+// ruin destroys one sector that the drive could have been writing when the power
+// went. The names of files are safe: a file system keeps a journal of those.
+func (d *simDisk) ruin() {
+	var at []int
+	var in []*inode
+	for _, name := range slices.Sorted(maps.Keys(d.live)) {
+		n := d.live[name]
+		for _, r := range n.dirty {
+			for i := r[0] / sector * sector; i < min(r[1], len(n.data)); i += sector {
+				at, in = append(at, i), append(in, n)
+			}
+		}
+		n.dirty = nil
+	}
+	if len(at) == 0 {
+		return
+	}
+	i := d.rng.Intn(len(at))
+	for b := at[i]; b < min(at[i]+sector, len(in[i].data)); b++ {
+		in[i].data[b] ^= 0xff
+	}
+	in[i].synced = slices.Clone(in[i].data)
 }
 
 // processDied is the other way to stop: the machine stays up, so the operating
@@ -273,6 +310,9 @@ func (f *simFile) put(b []byte) {
 		}
 	}
 	f.n.lost = lost
+	if len(b) > 0 {
+		f.n.dirty = append(f.n.dirty, [2]int{int(f.pos), int(end)})
+	}
 	if end < int64(len(f.n.data)) {
 		b = append(append([]byte(nil), b...), f.n.data[end:]...)
 	}
@@ -309,7 +349,7 @@ func (f *simFile) Sync() error {
 		f.n.lost = append(f.n.lost, [2]int{same, len(f.n.data)})
 		return errDisk
 	}
-	f.n.synced = append([]byte(nil), f.n.data...)
+	f.n.synced, f.n.dirty = append([]byte(nil), f.n.data...), nil
 	for _, r := range f.n.lost {
 		clear(f.n.synced[min(r[0], len(f.n.synced)):min(r[1], len(f.n.synced))])
 	}

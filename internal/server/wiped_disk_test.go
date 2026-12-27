@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -169,4 +170,37 @@ func TestReusedIDWithAnEmptyDisk(t *testing.T) {
 	clear(w.side)
 	w.tryToSplit(stale)
 	w.requireRefused(t)
+}
+
+// Someone cuts a damaged log by hand to make the node start (docs/BUGS.md §37). The
+// disk's number is the first record here. Without it, this is another disk.
+func TestALogCutByHand(t *testing.T) {
+	const number = 25 // bytes in the record with the disk's number
+	for _, c := range []struct {
+		name  string
+		at    int
+		stops bool
+	}{{"before the number", 0, true}, {"after the number", number, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newSimWith(0, func(w *sim) { w.threshold = 100 }) // no compaction, which would move the number
+			w.healing = true
+			l := w.runUntilLeader(t, 0)
+			w.write(l, "a")
+			w.steps(20)
+			n := w.nodes[l.id%3+1]
+			before := n.srv.store.Disks()[n.id]
+			n.srv = nil
+			log := n.disk.live[fmt.Sprintf("/data/node-%d.log", n.id)]
+			log.data, log.synced = log.data[:c.at:c.at], log.data[:c.at:c.at]
+			w.wiped = n.id // allowed to stop
+			w.start(n)
+			if kept := n.srv.store.Disks()[n.id] == before; kept == c.stops {
+				t.Fatalf("the disk has its old number: %v", kept)
+			}
+			w.steps(100)
+			if w.wipedStopped != c.stops {
+				t.Fatalf("the node stopped: %v, want %v", w.wipedStopped, c.stops)
+			}
+		})
+	}
 }

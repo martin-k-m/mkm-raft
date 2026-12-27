@@ -18,6 +18,9 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Changed
 
+- The log file has a new record type, 5, for the first entry of each write. Old data
+  directories open as before. An older version cannot open a log that this one has written
+  to.
 - A node that comes back with an empty disk under its old id now stops with an error. It
   needs a new id. See [docs/BUGS.md](docs/BUGS.md) §38.
 - The log file has a new record type, 6, for the number of a disk. Old data directories open
@@ -31,6 +34,13 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
+- A power cut during a restart could damage old log entries, on a drive that destroys the
+  sector it is writing. A start now writes the log to a new file and renames it into place.
+  It needs free space for a second copy of the log. Without it, the node warns and writes in
+  place as before. See [docs/BUGS.md](docs/BUGS.md) §36.
+- One damaged byte in the middle of a log made a node start without every entry after it. It
+  now refuses to start and leaves the log alone. A write cut short by a crash is still
+  dropped, and the node starts. See [docs/BUGS.md](docs/BUGS.md) §37.
 - A node with an empty disk under its old id could help elect a leader that overwrote
   committed entries. Nodes that had heard of the old disk now ignore it. One case is left, where
   it hears first from a node that never heard of the old disk. See [docs/BUGS.md](docs/BUGS.md) §38.
