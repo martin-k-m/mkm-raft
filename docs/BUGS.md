@@ -1100,9 +1100,11 @@ the next start. An older version cannot open a log once this version has written
 
 **Not covered:**
 
-- If no node in reach has heard of the old disk, the wiped node looks like one that starts for the
-  first time. Example: node 3 was cut off since its own first start. The write above is still
-  lost then. `TestReplacedDiskNobodyInReachKnew` shows it, with `-quorum.open`.
+- If the wiped node hears from a node that never heard of the old disk before it hears from one
+  that did, it looks like a node that starts for the first time, and the write above can still be
+  lost. Keeping a node that knew the old disk up does not prevent it. Example with none in reach:
+  node 3 was cut off since its own first start. `TestReplacedDiskNobodyInReachKnew` shows that
+  case, with `-quorum.open`.
 - Nodes that run an older version neither send nor check the numbers. The protection is
   complete only when all nodes run this version and have heard from the leader once.
 - A data directory put back from an old backup has the right number and old contents. That is not
