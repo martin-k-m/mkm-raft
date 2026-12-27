@@ -64,6 +64,10 @@ func tryRecover(t *testing.T, fsys FS, path string) (int, error) {
 
 var oneRecord = len(encodeEntry(raft.Entry{Term: 1, Index: 1, Data: []byte("value")}))
 
+// lastWrite is where the last of the ten writes of damagedLog starts. Each of them
+// is one entry and fills one block.
+const lastWrite = 9 * blockSize
+
 // refuses checks that the node does not start on the log, and leaves it alone.
 func refuses(t *testing.T, path string, raw []byte) error {
 	t.Helper()
@@ -78,19 +82,27 @@ func refuses(t *testing.T, path string, raw []byte) error {
 }
 
 // Ten entries, each synced before the next was written. Damage to any byte of the
-// first nine used to drop every entry from there on.
+// first nine used to drop every entry from there on. Most of a block is padding, all
+// alike, so only the start of that is tried.
 func TestDamageBeforeTheLastWriteStopsTheStart(t *testing.T) {
-	for at := range 9 * oneRecord {
+	for at := range lastWrite {
+		if at%blockSize > oneRecord+20 {
+			continue
+		}
 		t.Run(fmt.Sprint("byte ", at), func(t *testing.T) {
 			path, raw, _ := damagedLog(t, func(b []byte) []byte { b[at] ^= 0x80; return b })
 			err := refuses(t, path, raw)
-			if want := fmt.Sprintf("byte %d ", at/oneRecord*oneRecord); !strings.Contains(err.Error(), want) {
+			record := at / blockSize * blockSize
+			if at%blockSize >= oneRecord {
+				record += oneRecord // the padding
+			}
+			if want := fmt.Sprintf("byte %d ", record); !strings.Contains(err.Error(), want) {
 				t.Errorf("the error does not say %q: %v", want, err)
 			}
 		})
 	}
 	t.Run("a hole", func(t *testing.T) {
-		path, raw, _ := damagedLog(t, func(b []byte) []byte { clear(b[oneRecord/2 : 6*oneRecord]); return b })
+		path, raw, _ := damagedLog(t, func(b []byte) []byte { clear(b[oneRecord/2 : 6*blockSize]); return b })
 		refuses(t, path, raw)
 	})
 }
@@ -106,7 +118,7 @@ func (noCopyFS) OpenFile(name string, flag int) (File, error) {
 }
 
 func TestDamageBeforeTheLastWriteStopsAnInPlaceStart(t *testing.T) {
-	path, raw, said := damagedLog(t, func(b []byte) []byte { b[oneRecord+12] ^= 1; return b })
+	path, raw, said := damagedLog(t, func(b []byte) []byte { b[blockSize+12] ^= 1; return b })
 	n, err := tryRecover(t, noCopyFS{}, path)
 	if !strings.Contains(said.String(), "written over in place") {
 		t.Fatalf("this start was not in place: %q", said)
@@ -159,12 +171,16 @@ func TestDamageInACompactedLogStopsTheStart(t *testing.T) {
 // One write can hold many entries, and a power cut may keep its end and lose its
 // middle. Nobody was promised any of them, so the node has to start.
 func TestATornWriteOfManyEntriesDoesNotStopTheStart(t *testing.T) {
-	path, before, _ := damagedLog(t, func(b []byte) []byte { return b })
+	path, _, _ := damagedLog(t, func(b []byte) []byte { return b })
 	s, err := OpenFS(osFS{}, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := s.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path) // the start dropped the padding between the ten
+	if err != nil {
 		t.Fatal(err)
 	}
 	var batch []raft.Entry
@@ -230,25 +246,24 @@ func TestALogFromAnOlderVersionOpens(t *testing.T) {
 // Damage to the last write looks like a crash in the middle of it, so the node
 // starts, says what it cut, and keeps those bytes.
 func TestWhatRecoveryCutsIsReportedAndKept(t *testing.T) {
-	last := 9 * oneRecord
 	for name, damage := range map[string]func([]byte) []byte{
-		"flipped byte":   func(b []byte) []byte { b[last+12] ^= 1; return b },
-		"flipped length": func(b []byte) []byte { b[last] ^= 0x80; return b },
+		"flipped byte":   func(b []byte) []byte { b[lastWrite+12] ^= 1; return b },
+		"flipped length": func(b []byte) []byte { b[lastWrite] ^= 0x80; return b },
 	} {
 		t.Run(name, func(t *testing.T) {
 			path, raw, said := damagedLog(t, damage)
 			if n := recovered(t, osFS{}, path); n != 9 {
 				t.Fatalf("%d entries recovered, want 9", n)
 			}
-			if want := fmt.Sprintf("cut %d bytes", oneRecord); !strings.Contains(said.String(), want) {
+			if want := fmt.Sprintf("cut %d bytes", blockSize); !strings.Contains(said.String(), want) {
 				t.Errorf("the log does not say %q: %q", want, said)
 			}
 			kept, _ := filepath.Glob(path + ".cut-*")
 			if len(kept) != 1 {
 				t.Fatalf("files with the cut bytes: %v", kept)
 			}
-			if got, err := os.ReadFile(kept[0]); err != nil || !bytes.Equal(got, raw[last:]) {
-				t.Errorf("%s has %d bytes (%v), not the %d that were cut", kept[0], len(got), err, oneRecord)
+			if got, err := os.ReadFile(kept[0]); err != nil || !bytes.Equal(got, raw[lastWrite:]) {
+				t.Errorf("%s has %d bytes (%v), not the %d that were cut", kept[0], len(got), err, blockSize)
 			}
 
 			// Nothing is wrong with the log now.
@@ -273,7 +288,7 @@ func (noRoomFS) OpenFile(name string, flag int) (File, error) {
 // An append that a crash cut short is normal, and a node has to start after one,
 // also if the bytes cannot be saved.
 func TestTornTailStartsEvenIfItCannotBeSaved(t *testing.T) {
-	path, _, said := damagedLog(t, func(b []byte) []byte { return b[:len(b)-3] })
+	path, _, said := damagedLog(t, func(b []byte) []byte { return b[:lastWrite+oneRecord-3] })
 	if n := recovered(t, noRoomFS{}, path); n != 9 {
 		t.Fatalf("%d entries recovered, want 9", n)
 	}

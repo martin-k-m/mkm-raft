@@ -25,6 +25,11 @@ milestones are done, and they ship together as 0.1.0.
   needs a new id. See [docs/BUGS.md](docs/BUGS.md) §38.
 - The log file has a new record type, 6, for the number of a disk. Old data directories open
   as before. An older version cannot open a log that this one has written to.
+- Every write to the log now fills whole blocks of 4,096 bytes, with a new record type, 7. The log
+  takes more space until the next restart or compaction: 81.9 MB instead of 5.9 MB after 20,000 writes of 256
+  bytes from one client. Writes were 4 to 17% slower on one busy laptop. Old data directories open as
+  before. An older version cannot open a log that this one has written to. See
+  [docs/DECISIONS.md](docs/DECISIONS.md) §11.
 - Reads no longer write a log entry. The leader confirms with a majority that it
   still leads, once for all waiting reads. 3 nodes on loopback, 64 clients: 525
   reads/s with one log entry and fsync per read, 36,703 with batched `ReadIndex`.
@@ -34,6 +39,9 @@ milestones are done, and they ship together as 0.1.0.
 
 ### Fixed
 
+- A power cut during a write could take the acknowledged entry before it, on a drive that
+  destroys the sector it is writing. No write shares a block with an earlier one any more. Tested on
+  a model of such a drive, not on a real one. See [docs/BUGS.md](docs/BUGS.md) §39.
 - A power cut during a restart could damage old log entries, on a drive that destroys the
   sector it is writing. A start now writes the log to a new file and renames it into place.
   It needs free space for a second copy of the log. Without it, the node warns and writes in

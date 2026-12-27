@@ -96,11 +96,11 @@ func TestLogStopsGrowingOnceCompactionIsOn(t *testing.T) {
 	if st.SnapshotIndex == 0 {
 		t.Fatal("400 writes past a threshold of 32 produced no snapshot")
 	}
-	// Sixteen distinct keys of 512 bytes is roughly 8 KiB of live state, while
-	// 400 writes of the same size is over 200 KiB of log. The point is that the
-	// file tracks the state, not the history.
+	// Each write takes a block of 4 KiB, so 400 of them are 1.6 MB of log. With a
+	// snapshot every 32 entries, only the writes since the last one should be left.
+	// The limit is two snapshots' worth of blocks.
 	size := logSize(t, dirs[leader.cfg.ID], leader.cfg.ID)
-	if size > 64*1024 {
+	if size > 2*32*4096 {
 		t.Fatalf("log is %d bytes after 400 writes of 512 bytes; compaction is not reclaiming", size)
 	}
 

@@ -68,8 +68,18 @@ func TestMeasureCompactionSweep(t *testing.T) {
 				}
 				return info.Size()
 			}
+			// A start drops the padding between writes, so the sizes are taken before
+			// the first one, and every start gets the log as the writes left it.
+			logBytes, snapBytes := size("node-1.log"), size("node-1.log.snap")
+			written, err := os.ReadFile(filepath.Join(dir, "node-1.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
 			var loads []time.Duration
 			for range 5 {
+				if err := os.WriteFile(filepath.Join(dir, "node-1.log"), written, 0o600); err != nil {
+					t.Fatal(err)
+				}
 				start := time.Now()
 				reopened, err := New(Config{
 					ID: 1, Peers: ids, Addrs: addrs, DataDir: dir,
@@ -84,7 +94,7 @@ func TestMeasureCompactionSweep(t *testing.T) {
 			}
 			slices.Sort(loads)
 			fmt.Printf("sweep,%d,%d,%d,%d,%.2f\n", writes, threshold,
-				size("node-1.log"), size("node-1.log.snap"), float64(loads[2].Microseconds())/1000)
+				logBytes, snapBytes, float64(loads[2].Microseconds())/1000)
 		}
 	}
 }

@@ -55,6 +55,7 @@ type simDisk struct {
 	// ruinsSector is a drive that loses the whole sector it is writing when the
 	// power goes, also the bytes in it that were there before.
 	ruinsSector bool
+	sector      int
 }
 
 type inode struct {
@@ -67,8 +68,6 @@ type inode struct {
 	// again with the same bytes. The drive may be writing any of them at any time.
 	dirty [][2]int
 }
-
-const sector = 512
 
 var (
 	errDisk = errors.New("input/output error")
@@ -107,7 +106,7 @@ type nameChange struct {
 type powerCut struct{}
 
 func newSimDisk(rng *rand.Rand) *simDisk {
-	return &simDisk{rng: rng, live: map[string]*inode{}, durable: map[string]*inode{}, fuse: -1, aim: -1, failIn: -1}
+	return &simDisk{rng: rng, live: map[string]*inode{}, durable: map[string]*inode{}, fuse: -1, aim: -1, failIn: -1, sector: 512}
 }
 
 func stepName(op, name string) string {
@@ -193,7 +192,7 @@ func (d *simDisk) ruin() {
 	for _, name := range slices.Sorted(maps.Keys(d.live)) {
 		n := d.live[name]
 		for _, r := range n.dirty {
-			for i := r[0] / sector * sector; i < min(r[1], len(n.data)); i += sector {
+			for i := r[0] / d.sector * d.sector; i < min(r[1], len(n.data)); i += d.sector {
 				at, in = append(at, i), append(in, n)
 			}
 		}
@@ -203,7 +202,7 @@ func (d *simDisk) ruin() {
 		return
 	}
 	i := d.rng.Intn(len(at))
-	for b := at[i]; b < min(at[i]+sector, len(in[i].data)); b++ {
+	for b := at[i]; b < min(at[i]+d.sector, len(in[i].data)); b++ {
 		in[i].data[b] ^= 0xff
 	}
 	in[i].synced = slices.Clone(in[i].data)

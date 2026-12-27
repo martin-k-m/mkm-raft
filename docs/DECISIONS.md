@@ -212,7 +212,7 @@ process with an IPC hop on the path of every fsync. That difficulty is real but
 it is *plumbing* difficulty, and what it buys is a durable log — which
 `internal/storage` already provides, with the same length-prefixed, CRC32,
 fsync, torn-tail-recovery discipline `strata` documents, and a crash-fuzz test
-that truncates the log at every byte offset and checks recovery. The genuinely
+that truncates the log at every byte of every record and checks recovery. The genuinely
 valuable version of "put a real storage engine under this" is decision §2, log
 compaction, and that is a `quorum` milestone rather than a `strata`
 integration. Full reasoning in [DESIGN.md](DESIGN.md) §10.4.
@@ -410,3 +410,45 @@ loopback that does not show in the times above. Between distant machines it will
 its higher term first, and then do not answer it. While they are the majority, an upgraded
 node cannot be elected, and even one old node can block a three node cluster while the
 third node is down. So writes may stop during a rolling upgrade.
+
+## 11. Every write fills whole blocks of the log, although that costs disk space
+
+A new entry used to go right behind the last one. A drive that destroys the sector it is writing
+when the power goes could take the last, acknowledged entry with it ([BUGS.md](BUGS.md) §39). Now
+each write ends with a padding record up to a multiple of 4,096 bytes, so no write touches a
+block that holds something synced.
+
+**What it costs**, measured on 27 December 2026 on one laptop (WSL2, ext4), before and after in turns.
+The laptop was busy with other work (load about 11), so small differences mean nothing.
+
+| | Before | After |
+|---|---:|---:|
+| Log growth for one entry of 100 bytes | 130 B | 4,096 B |
+| Log after 20,000 writes of 256 bytes, one client | 5.9 MB | 81.9 MB |
+| Log after 50,500 writes of 256 bytes, 64 clients | 14.9 MB | 18.4 MB |
+| The first start after the 20,000 writes, reading the log | 42 and 29 ms | 166 and 98 ms |
+| One write with its fsync (`BenchmarkAppend`, median of 8 runs) | 1.43 ms | 1.63 ms |
+| Written to the device for that, metadata included (typical run) | 16 KB | 24 to 28 KB |
+| 3 nodes, 1 client (median of 11 runs) | 248 writes/s | 212 writes/s |
+| 3 nodes, 4 clients | 452 writes/s | 402 writes/s |
+| 3 nodes, 16 clients | 1,661 writes/s | 1,374 writes/s |
+| 3 nodes, 64 clients | 5,087 writes/s | 4,898 writes/s |
+
+The ranges of the runs overlap for every number of clients. Without padding, the system already wrote the whole
+last block again for each small entry. The extra time is probably for giving the file a new block
+each time.
+
+**Why it is not an option that is off.** Keeping what was acknowledged is what this store is for, and
+a user cannot easily find out what a drive does when the power goes. The space is only needed for a
+while: a start and a compaction copy the log without the old padding, and waiting writes share
+one block. With compaction off and few clients the log still grows many times as fast as
+before, 32 times for entries of 100 bytes, so set `-snapshot-threshold` there.
+
+**What lost:**
+
+- *Padding to 512 bytes* saves space, but file systems commonly write 4,096 byte blocks, so the old
+  sectors would be written again anyway.
+- *Leaving the gap empty instead of filling it with a record.* A gap reads as zeros, and so does
+  a write that never arrived. A record with a checksum tells the two apart.
+- *Writing the last block to two places in turns.* That needs almost no extra space. It also needs
+  a new file format and a choice between two copies at every start, which is much more to get wrong.

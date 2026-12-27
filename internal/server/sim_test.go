@@ -237,10 +237,22 @@ func newSimWith(seed int64, setup func(*sim)) *sim {
 		w.voters = w.ids[:[]int{1, 2, 4, 6}[seed%4]]
 	}
 	for _, id := range w.ids {
-		w.nodes[id] = &simNode{id: id, disk: newSimDisk(rng)}
+		w.nodes[id] = &simNode{id: id, disk: w.newDisk()}
 		w.start(w.nodes[id])
 	}
 	return w
+}
+
+// newDisk returns an empty disk. In half of the schedules a power cut also destroys
+// a sector that was being written. Not together with disk errors: those can make a
+// start write the log in place, where such a drive can take old entries (docs/BUGS.md §36).
+func (w *sim) newDisk() *simDisk {
+	d := newSimDisk(w.rng)
+	d.ruinsSector = w.seed/4%2 == 1 && !w.diskErrors
+	if w.seed/8%2 == 1 {
+		d.sector = 4096
+	}
+	return d
 }
 
 func (w *sim) reconfigures() bool { return len(w.voters) < len(w.ids) }

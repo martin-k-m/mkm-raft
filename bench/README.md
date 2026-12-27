@@ -25,8 +25,9 @@ invocations.
 | `internal/server/bench_test.go` | Write and linearizable-read throughput and latency, 3 and 5 nodes, at 1/4/16/64 concurrent clients. Standard Go benchmarks; they only run under `-bench`. |
 | `internal/server/measure_test.go` | Leader election time after killing the leader (a distribution over N trials) and throughput across a partition and heal. Gated behind `-quorum.measure`. |
 | `internal/server/measure_compaction_test.go` | What log compaction costs and buys: bytes on disk and restart time, with it off and with it on. Gated behind `-quorum.measure`. Run three times rather than with `-count 3`, because each run needs a fresh data directory to measure what was left on disk. |
+| `internal/storage/bench_test.go` | One write to the log with its `fsync`, and how much the log grows for it. `TMPDIR` chooses the disk. |
 
-Neither runs during a plain `go test ./...`.
+None of them runs during a plain `go test ./...`.
 
 ## Reading the output
 

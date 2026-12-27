@@ -135,6 +135,11 @@ func TestCrashMidWriteRecoversTheValidPrefix(t *testing.T) {
 	fullSize := int64(len(raw))
 
 	for cut := int64(0); cut <= fullSize; cut++ {
+		// Every write here is shorter than 100 bytes, and the rest of its block is
+		// padding. A cut in the middle of that is the same everywhere.
+		if at := cut % blockSize; at > 120 && at < blockSize-2 {
+			continue
+		}
 		truncated := append([]byte(nil), raw[:cut]...)
 		if err := os.WriteFile(path, truncated, 0o600); err != nil {
 			t.Fatalf("cut=%d: WriteFile: %v", cut, err)

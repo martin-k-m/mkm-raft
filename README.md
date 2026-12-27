@@ -173,7 +173,7 @@ The design and the choices with a real alternative are in [docs/DESIGN.md](docs/
 | [Crash simulator](#snapshots-and-power-cuts): power cuts and process crashes between disk operations | 20,000 schedules, 350,062 power cuts, 149,816 process crashes, 0 violations | Every pull request and push to main |
 | The same, longer | 200,000 schedules, 0 violations | Nightly |
 | The same with failing disk operations, with seven machines, and with both | 20,000 each, 0 violations. A fourth kind, with small messages, ran 5,000 | Every pull request and push to main |
-| Torn log | The log is cut at every byte offset. Recovery gives a clean prefix | Every pull request and push to main |
+| Torn log | The log is cut at every byte of every record. Recovery gives a clean prefix | Every pull request and push to main |
 | Dashboard | 24 Go tests (with Postgres) and 16 web tests pass | Every pull request and push to main |
 
 The nightly figures are from the [run of 25 December 2026](https://github.com/martin-k-m/mkm-raft/actions/runs/51774026525). The simulator counts come from fixed seeds, so they change whenever the code or the simulator does. In the runs inspected on 23 December, the node cut off in the 3-node test was a follower, so do not count on that test to cover leader failure. The soak stops nodes at random, leaders included.
@@ -219,9 +219,11 @@ With compaction on, a node writes its key-value map to a snapshot every N applie
 
 ![Disk use and restart load time with and without compaction](docs/img/compaction.svg)
 
-After 50,500 writes of 256 bytes over 200 keys, one node held 14.9 MB without compaction and 237 KB with a snapshot every 1,000 entries. Loading it back from disk took 46 ms against 0.8 ms. That includes writing the log again, which every start does. At the time it was written over itself. Now it goes to a new file, which was not measured. The compacted size depends on how far past the last snapshot the run stops: across the four points in the figure it was between 94 KB and 237 KB. This is one node on Linux (WSL2), measured on 24 December 2026, and load time only, without the election that follows a restart. `python3 bench/compaction.py` measures again.
+After 50,500 writes of 256 bytes over 200 keys from 64 clients, one node held 18.4 MB without compaction and 111 KB with a snapshot every 1,000 entries. Loading it back from disk took 182 ms against 7.6 ms. That includes writing the log again to a new file, which every start does. The compacted size depends on how far past the last snapshot the run stops: across the four points in the figure it was between 111 KB and 410 KB. This is one node on Linux (WSL2), measured on 27 December 2026 on a laptop that was busy with other work, so the times are rough. It is load time only, without the election that follows a restart. `python3 bench/compaction.py` measures again.
 
-Both steps delete history, so they are tested with a simulator that runs the real server, storage and Raft code on a fake clock, network and disk. It loses power between disk operations, including at each of the ten steps of installing a snapshot. Building it turned up six bugs that the earlier tests had passed, among them a leader counting a follower that did not hold the entry ([docs/BUGS.md](docs/BUGS.md) §9 to §14). [EXPLAIN.md](EXPLAIN.md) says how it works. `python3 tools/planted_bugs.py` puts 47 known bugs back, one at a time, to check that something notices. In CI on `ed39f3b`, when there were 45, the simulator caught 23, only a unit test caught the other 22, and none was missed.
+Each write fills whole blocks of 4,096 bytes, so that a power cut during it cannot damage an older one. With one client that costs much more space than with 64, because every write is then alone in its block: 20,000 writes of 256 bytes took 81.9 MB instead of 5.9 MB. The next restart or compaction drops the filling, unless that start had no room for a second copy. Compaction is off by default, so one small write a second now grows the log by about 354 MB a day, against about 11 MB before. Set `-snapshot-threshold` to keep it small. [docs/DECISIONS.md](docs/DECISIONS.md) §11 has the costs.
+
+Both steps delete history, so they are tested with a simulator that runs the real server, storage and Raft code on a fake clock, network and disk. It loses power between disk operations, including at each of the ten steps of installing a snapshot. Building it turned up six bugs that the earlier tests had passed, among them a leader counting a follower that did not hold the entry ([docs/BUGS.md](docs/BUGS.md) §9 to §14). [EXPLAIN.md](EXPLAIN.md) says how it works. `python3 tools/planted_bugs.py` puts 49 known bugs back, one at a time, to check that something notices. In CI on `ed39f3b`, when there were 45, the simulator caught 23, only a unit test caught the other 22, and none was missed.
 
 ```sh
 go test ./internal/server/ -run TestSim -v -count=1 -timeout 25m -quorum.sim.seeds=20000   # prints what it ran
@@ -257,7 +259,6 @@ Found by test passes and reviews on 24 and 25 December 2026. Still open on `main
 | Bug | State |
 |---|---|
 | A node that rejoins with an empty disk under its old id can overwrite committed entries, if a node that never heard of its old disk hears from it first | Use a new id. A node that did hear of the old disk finds the wiped one out: it ignores it, and the wiped node stops ([docs/BUGS.md](docs/BUGS.md) §38) |
-| A new log entry often lands in the same disk sector as the one before it. A drive that destroys a sector when power fails mid-write can lose acknowledged entries | Open. Shown on a model of such a drive. A restart no longer has this problem, unless the disk has no room for a second copy of the log ([docs/BUGS.md](docs/BUGS.md) §36) |
 | A damaged byte in the last write of a log looks like a crash in the middle of that write. Recovery cuts it, also if it was acknowledged | The node still starts. It logs a warning and saves the bytes beside the log. Damage before the last write now stops the start, and the log is left alone ([docs/BUGS.md](docs/BUGS.md) §37) |
 
 ## Limits
@@ -272,7 +273,8 @@ Found by test passes and reviews on 24 and 25 December 2026. Still open on `main
 - Writes may stop during a rolling upgrade from a version without pre-vote. Such a node does not ignore a pre-vote: it moves to the higher term first, then does not answer. While a majority runs the old version, an upgraded node cannot be elected, and even one old node can block a three node cluster while the third node is down.
 - The command line does not follow the leader hint. You retry.
 - A node with a damaged log does not repair itself from the others. It refuses to start, and somebody has to restore the file or replace the node by one with a new id.
-- A drive that destroys a sector when power fails in the middle of a write can lose acknowledged data, because a new entry often shares a sector with the last one.
+- Each write to the log takes at least 4,096 bytes until the next restart or compaction. An entry of 100 bytes written alone used to take 130. Set `-snapshot-threshold` if few clients write a lot.
+- A drive that destroys the block it is writing when power fails can still lose acknowledged data if a restart found no room for a second copy of the log, or if it destroys more than 4,096 bytes. This was tested on a model of such a drive, not on a real one ([docs/BUGS.md](docs/BUGS.md) §39).
 - A start writes a second copy of the log and needs the free space for it. Without the space it starts anyway, writes over the log in place, and logs a warning.
 - There are no client session IDs. After a timeout or an error, a `put` or `delete` may or may not have happened, and sending it again can overwrite a newer write.
 - A leader that hears from no majority for one to two election timeouts steps down, so a very bad network leaves it without a leader more of the time than before: with three nodes from about 40% of messages lost, with five from about 50%. See [docs/DECISIONS.md](docs/DECISIONS.md) §10.
