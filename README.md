@@ -252,7 +252,7 @@ Found by test passes and reviews on 24 and 25 December 2026. Still open on `main
 
 | Bug | State |
 |---|---|
-| A node that rejoins with an empty disk under its old id can overwrite committed entries, if no node it can reach had ever heard of its old disk | Use a new id. In all other cases the node is now found out: the others ignore it and it stops ([docs/BUGS.md](docs/BUGS.md) §38) |
+| A node that rejoins with an empty disk under its old id can overwrite committed entries, if a node that never heard of its old disk hears from it first | Use a new id. A node that did hear of the old disk finds the wiped one out: it ignores it, and the wiped node stops ([docs/BUGS.md](docs/BUGS.md) §38) |
 | Recovery rewrites the log in place. A drive that destroys a sector when power fails mid-write can lose acknowledged entries | Open. Shown on a model of such a drive |
 | A damaged byte in the middle of a log makes recovery drop every record after it, acknowledged ones too | The node still starts. It logs a warning with the number of bytes and saves them beside the log ([docs/BUGS.md](docs/BUGS.md) §34) |
 
