@@ -54,6 +54,7 @@ type slowLink struct {
 	up    atomic.Bool
 	bytes atomic.Int64
 	wire  sync.Mutex
+	free  time.Time // when the wire has carried all it was given; guarded by wire
 
 	mu    sync.Mutex
 	conns []net.Conn
@@ -97,6 +98,37 @@ func newSlowLink(t *testing.T, to string, rate int, delay time.Duration) *slowLi
 	return s
 }
 
+// lateness is how far behind its rate the link may be and still make it up.
+const lateness = 100 * time.Millisecond
+
+// book gives the wire n more bytes and returns when it has carried them. A sleep
+// ends late, by 15 ms and more on a busy machine, and there are hundreds in one
+// snapshot. The next bytes are due from when the last were, not from when the sleep
+// ended, or the delays add up and the link carries a fraction of its rate.
+func (s *slowLink) book(now time.Time, n int) time.Time {
+	if earliest := now.Add(-lateness); s.free.Before(earliest) {
+		s.free = earliest
+	}
+	s.free = s.free.Add(time.Duration(n) * time.Second / time.Duration(s.rate))
+	return s.free
+}
+
+// The link has to keep its rate when every sleep ends late.
+func TestSlowLinkKeepsItsRate(t *testing.T) {
+	const late = 15 * time.Millisecond
+	s := &slowLink{rate: 2 << 20}
+	start := time.Unix(1000, 0)
+	now := start
+	for range 512 { // 4 MB
+		if due := s.book(now, 8<<10); due.After(now) {
+			now = due.Add(late)
+		}
+	}
+	if took := now.Sub(start); took < 1800*time.Millisecond || took > 2100*time.Millisecond {
+		t.Fatalf("4 MB took %v at 2 MB/s", took)
+	}
+}
+
 func (s *slowLink) carry(in net.Conn, to string) {
 	defer in.Close()
 	out, err := net.Dial("tcp", to)
@@ -127,7 +159,7 @@ func (s *slowLink) carry(in net.Conn, to string) {
 			return
 		}
 		s.wire.Lock()
-		time.Sleep(time.Duration(n) * time.Second / time.Duration(s.rate))
+		time.Sleep(time.Until(s.book(time.Now(), n)))
 		s.wire.Unlock()
 		s.bytes.Add(int64(n))
 		travelling <- chunk{b[:n], time.Now().Add(s.delay)}
