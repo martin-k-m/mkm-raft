@@ -42,11 +42,10 @@ type Node struct {
 	// removes. They stay on the leader's mailing list until it commits.
 	departing   []uint64
 	configIndex uint64
-	// base is the configuration in force below the log's first membership
-	// entry: the bootstrap configuration until something is compacted, and
-	// thereafter the configuration the snapshot recorded. Compaction is what
-	// makes this more than a constant, because a compacted log cannot be
-	// scanned back to index 1 to re-derive it.
+	// base is the configuration as of the snapshot, or the bootstrap
+	// configuration without one. It is in force when the log holds no membership
+	// entry. Compaction is what makes this more than a constant, because a
+	// compacted log cannot be scanned back to index 1 to re-derive it.
 	base Configuration
 	log  *raftLog
 
@@ -107,7 +106,8 @@ type Node struct {
 	heartbeatTimeout int
 	rng              func(int) int // returns a value in [0, n); injected for determinism
 
-	maxMessage int // see Config.MaxMessage
+	maxMessage int    // see Config.MaxMessage
+	trailing   uint64 // see Config.TrailingEntries
 
 	msgs []Message // outbound queue, drained by ReadMessages
 }
@@ -129,6 +129,11 @@ type Config struct {
 	// MaxMessage limits the size of the entries in one MsgApp, in bytes. A single
 	// larger entry still goes, alone. Zero means defaultMaxMessage.
 	MaxMessage int
+
+	// TrailingEntries is how many of the entries a snapshot covers stay in the log
+	// after Compact, so that a follower a little behind can be sent those instead
+	// of the whole snapshot. Zero keeps none.
+	TrailingEntries uint64
 }
 
 const defaultMaxMessage = 1 << 20
@@ -167,6 +172,7 @@ func New(c Config) *Node {
 		baseElection:     c.ElectionTick,
 		heartbeatTimeout: c.HeartbeatTick,
 		rng:              rng,
+		trailing:         c.TrailingEntries,
 	}
 	if n.maxMessage = c.MaxMessage; n.maxMessage == 0 {
 		n.maxMessage = defaultMaxMessage
@@ -193,7 +199,7 @@ func (n *Node) Restore(term, vote uint64, entries []Entry) {
 	// Keep whatever sentinel is in place: RestoreSnapshot may have run first and
 	// set it to the snapshot's last covered entry, and resetting to {0,0} here
 	// would claim the node holds a prefix it discarded. Entries at or below it
-	// are already in the snapshot.
+	// are already in the snapshot; keepTrailing brings some of them back.
 	n.log.entries = n.log.entries[:1]
 	for _, e := range entries {
 		// A log that disagrees with the snapshot at the snapshot's own index is
@@ -206,6 +212,7 @@ func (n *Node) Restore(term, vote uint64, entries []Entry) {
 			n.log.entries = append(n.log.entries, e)
 		}
 	}
+	n.keepTrailing(entries)
 	// The configuration is a function of the log, so replaying restores it,
 	// including a change appended but not committed before the crash — the
 	// pre-crash node was already using it, so the recovered node must agree.

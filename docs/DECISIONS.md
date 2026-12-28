@@ -39,8 +39,8 @@ snapshot is not obvious and three of these could have gone the other way.
 
 **The offset lives in the log's sentinel, not in a separate field.** `raftLog`
 already kept a dummy entry at slice position 0 so a real entry's index equalled
-its slice position. Compaction turns that dummy into the last entry the snapshot
-covers, so the invariant becomes `index = slot + offset` and every lookup goes
+its slice position. Compaction turns that dummy into the last entry the log
+no longer holds, so the invariant becomes `index = slot + offset` and every lookup goes
 through two helpers. The alternative, a `snapshotIndex` field beside the slice,
 means every existing index computation is a place someone can forget to subtract.
 Making the sentinel carry it means the arithmetic cannot be skipped, only done.
@@ -72,9 +72,14 @@ entries the leader never checked ([BUGS.md](BUGS.md) §9).
 appended to.** Recording "everything below N is void" as one more append-only
 record would have been a three-line change and would have reclaimed nothing —
 every byte compaction exists to free would still be on disk. So `Compact` writes
-a new log holding only the entries above the snapshot and renames it into place.
+a new log holding only the entries it keeps and renames it into place.
 The snapshot must be fsynced *before* that rename: reversed, a crash between the
 two loses every entry the snapshot was meant to replace.
+
+**A few entries below the snapshot stay.** `Config.SnapshotTrailing`, by default as
+many as `SnapshotThreshold`. Without them, a follower one entry behind at the moment
+of a snapshot was sent the whole state. [TRAILING-ENTRIES.md](TRAILING-ENTRIES.md) has
+the reasons and the cost.
 
 **Off by default.** `Config.SnapshotThreshold` is zero unless set, which
 disables compaction entirely. Every test that wants to inspect a whole log still
@@ -83,7 +88,7 @@ behaviour rather than a surprise. The right threshold depends on how much state
 the machine holds versus how fast it is written, and this package has no way to
 guess that.
 
-Measured on one node, 20,000 writes of 256 bytes over 200 distinct keys, median
+Measured on one node before trailing entries were kept, 20,000 writes of 256 bytes over 200 distinct keys, median
 of three runs (see [BENCHMARKS.md](BENCHMARKS.md#log-compaction)): 5,889,055
 bytes of log becomes 53,862 bytes of log plus snapshot, and the log-replay half
 of a restart drops from 97 ms to 10 ms. Write throughput showed no measurable

@@ -15,9 +15,14 @@ milestones are done, and they ship together as 0.1.0.
 - `go run ./cmd/demo` runs a cluster as real processes, kills and restarts the
   leader, checks that no acknowledged write was lost, and measures throughput,
   latency, memory and the slowest disk sync.
+- `quorum serve -snapshot-trailing`: how many log entries to keep below each snapshot.
 
 ### Changed
 
+- With compaction on, a node keeps as many log entries below its snapshot as there are between
+  two snapshots. A follower that is a little behind is sent those, and no longer the whole
+  snapshot. The log takes more memory and disk. See
+  [docs/TRAILING-ENTRIES.md](docs/TRAILING-ENTRIES.md).
 - The log file has a new record type, 5, for the first entry of each write. Old data
   directories open as before. An older version cannot open a log that this one has written
   to.

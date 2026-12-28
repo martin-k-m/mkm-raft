@@ -161,6 +161,7 @@ type sim struct {
 	rng       *rand.Rand
 	mix       faultMix
 	threshold uint64
+	trailing  int      // Config.SnapshotTrailing
 	ids       []uint64 // every machine
 	voters    []uint64 // the bootstrap configuration
 	nodes     map[uint64]*simNode
@@ -223,6 +224,7 @@ func newSimWith(seed int64, setup func(*sim)) *sim {
 	}
 	w.mix = drawMix(rng)
 	w.threshold = uint64(2 + rng.Intn(9))
+	w.trailing = []int{0, 1, -1, 3}[seed/16%4]
 	switch seed % 3 {
 	case 0:
 		w.ids, w.voters = []uint64{1, 2, 3}, []uint64{1, 2, 3}
@@ -267,7 +269,7 @@ func (w *sim) start(n *simNode) {
 	srv, err := New(Config{
 		ID: n.id, Peers: w.voters, Addrs: addrs, DataDir: "/data",
 		ElectionTick: simElectionTick, HeartbeatTick: simHeartbeatTick,
-		SnapshotThreshold: w.threshold, fs: n.disk, maxMessage: w.maxMessage,
+		SnapshotThreshold: w.threshold, SnapshotTrailing: w.trailing, fs: n.disk, maxMessage: w.maxMessage,
 	})
 	if err != nil && n.disk.failed {
 		w.crash(n) // the disk said no; it may work next time
@@ -433,7 +435,7 @@ func (w *sim) checkClaim(m raft.Message) {
 
 // termAt returns the term of the entry a node holds at index, if it still knows.
 func termAt(n *raft.Node, index uint64) (uint64, bool) {
-	log := n.Entries() // log[0] stands for the last entry the snapshot covers
+	log := n.Entries() // log[0] stands for the last entry discarded
 	if index < log[0].Index || index > n.LastIndex() {
 		return 0, false
 	}
@@ -475,11 +477,23 @@ func (w *sim) check(n *simNode) {
 		w.leaderOf[node.Term()] = n.id
 	}
 
-	log := node.Entries() // log[0] stands for the last entry the snapshot covers
+	log := node.Entries() // log[0] stands for the last entry discarded
 	for i := 1; i < len(log); i++ {
 		if log[i].Index != log[i-1].Index+1 || log[i].Term < log[i-1].Term {
 			w.fail("node %d holds a broken log: index %d term %d follows index %d term %d",
 				n.id, log[i].Index, log[i].Term, log[i-1].Index, log[i-1].Term)
+			break
+		}
+	}
+
+	// What it has applied and still holds, it may send to a follower. That includes
+	// entries below its snapshot, which nothing else here looks at.
+	for _, e := range log[1:] {
+		if e.Index > s.lastApplied || int(e.Index) > len(w.canon) {
+			break
+		}
+		if c := w.canon[e.Index-1]; c.term != e.Term || c.kind != e.Type || !bytes.Equal(c.data, e.Data) {
+			w.fail("node %d holds a term %d entry at index %d where a term %d entry was applied", n.id, e.Term, e.Index, c.term)
 			break
 		}
 	}

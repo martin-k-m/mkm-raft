@@ -34,7 +34,7 @@ SAVE = """	if err := s.store.SaveSnapshot(s.node.Snapshot()); err != nil {
 		panic(fmt.Sprintf("server: durable snapshot write failed, cannot safely continue: %v", err))
 	}
 """
-REWRITE = """	if err := s.store.Compact(s.node.SnapshotIndex(), s.node.Term(), s.node.VotedFor(), s.node.Entries()[1:]); err != nil {
+REWRITE = """	if err := s.store.Compact(s.node.FirstIndex()-1, s.node.Term(), s.node.VotedFor(), s.node.Entries()[1:]); err != nil {
 		panic(fmt.Sprintf("server: durable log compaction failed, cannot safely continue: %v", err))
 	}
 """
@@ -85,6 +85,8 @@ BUGS = [
      "_, _ = out.Write(padding(out.size))", "_ = padding"),
     ("install keeps conflicting log entries", "planted", SNAP,
      "if n.log.matchTerm(s.Index, s.Term) {", "if n.log.has(s.Index) {"),
+    ("old log kept below a snapshot that contradicts it", "planted", SNAP,
+     "if at < 0 || entries[at].Term != n.snap.Term {", "if at < 0 {"),
     ("snapshot index not saved", "planted", DISKSNAP,
      "binary.BigEndian.PutUint64(body[0:8], s.Index)", "binary.BigEndian.PutUint64(body[0:8], 0)"),
     ("log shortened before the snapshot is saved", "planted", SERVER,

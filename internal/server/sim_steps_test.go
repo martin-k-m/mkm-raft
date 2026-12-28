@@ -18,12 +18,8 @@ const scriptedThreshold = 4
 
 // scripted is a three node cluster with no random faults, loss or delay.
 func scripted() *sim {
-	w := newSim(0)
+	w := newSimWith(0, func(w *sim) { w.threshold = scriptedThreshold })
 	w.healing = true
-	w.threshold = scriptedThreshold
-	for _, n := range w.up() {
-		n.srv.cfg.SnapshotThreshold = scriptedThreshold
-	}
 	return w
 }
 
@@ -52,9 +48,9 @@ func divergedFollower(t *testing.T) (*sim, *simNode) {
 		w.step()
 		w.step()
 	}
-	if leader.srv.node.SnapshotIndex() <= old.srv.node.LastIndex() {
-		t.Fatalf("the leader compacted to %d, not past the cut-off node's log at %d",
-			leader.srv.node.SnapshotIndex(), old.srv.node.LastIndex())
+	if first := leader.srv.node.FirstIndex(); first <= old.srv.node.LastIndex()+1 {
+		t.Fatalf("the leader's log starts at %d, not past the end of the cut-off node's at %d",
+			first, old.srv.node.LastIndex())
 	}
 	return w, old
 }

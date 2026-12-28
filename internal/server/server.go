@@ -51,6 +51,15 @@ type Config struct {
 	// existed. See docs/DECISIONS.md §2.
 	SnapshotThreshold uint64
 
+	// SnapshotTrailing is how many of the entries a snapshot covers stay in the
+	// log, so that a follower a little behind is sent those and not the whole
+	// snapshot. Zero means as many as SnapshotThreshold, and a negative number none.
+	//
+	// With the default, a follower that installs the leader's newest snapshot can
+	// go on from the log even if the leader takes its next one meanwhile. It costs
+	// up to SnapshotThreshold more entries in memory and on disk.
+	SnapshotTrailing int
+
 	// MaxBatchSize caps how many client proposals the event loop folds into one
 	// log write and one fsync. Zero means defaultMaxBatch; 1 disables batching
 	// and is how the un-batched baseline in docs/BENCHMARKS.md is reproduced.
@@ -72,6 +81,16 @@ type Config struct {
 // exists so one burst cannot build an unboundedly large write, which would
 // convert a throughput win into a latency spike for everyone in it.
 const defaultMaxBatch = 64
+
+func (c Config) trailing() uint64 {
+	switch {
+	case c.SnapshotTrailing < 0:
+		return 0
+	case c.SnapshotTrailing == 0:
+		return c.SnapshotThreshold
+	}
+	return uint64(c.SnapshotTrailing)
+}
 
 func (c Config) validate() error {
 	if c.ID == 0 {
@@ -207,8 +226,8 @@ type Status struct {
 	Leader    uint64 // raft.None if no leader is currently known
 	LastIndex uint64
 	Committed uint64
-	// SnapshotIndex is the last entry a snapshot covers, and so the point below
-	// which this node no longer holds log entries. Zero until it compacts.
+	// SnapshotIndex is the last entry a snapshot covers. The log may still hold
+	// some entries below it (Config.SnapshotTrailing). Zero until it compacts.
 	SnapshotIndex uint64
 	Applied       uint64
 	// Progress is how far each node's log has been replicated, as this node
@@ -287,11 +306,11 @@ func New(cfg Config) (_ *Server, err error) {
 		return nil, err
 	}
 
-	node := raft.New(raft.Config{ID: cfg.ID, Peers: cfg.Peers, ElectionTick: cfg.ElectionTick, HeartbeatTick: cfg.HeartbeatTick, MaxMessage: cfg.maxMessage})
+	node := raft.New(raft.Config{ID: cfg.ID, Peers: cfg.Peers, ElectionTick: cfg.ElectionTick, HeartbeatTick: cfg.HeartbeatTick, MaxMessage: cfg.maxMessage, TrailingEntries: cfg.trailing()})
 	machine := fsm.New()
 	var applied uint64
 	// The snapshot goes in before the log replay: it establishes where the log
-	// now starts, and Restore drops any entry at or below it. The state machine
+	// now starts, and Restore keeps only a few entries below it. The state machine
 	// is seeded from the same snapshot, so it and lastApplied agree about what
 	// has already been applied before a single entry is replayed.
 	if snap != nil {
@@ -306,8 +325,12 @@ func New(cfg Config) (_ *Server, err error) {
 	// on disk. Finish the job now: appending to the old log would put new
 	// entries after ones the snapshot replaced or contradicts.
 	if snap != nil && len(entries) > 0 && entries[0].Index <= snap.Index {
-		if err := store.Compact(snap.Index, term, vote, node.Entries()[1:]); err != nil {
-			return nil, fmt.Errorf("server: finish an interrupted compaction: %w", err)
+		// Trailing entries are there on purpose. If the node took the log from its
+		// first entry on, which is then its sentinel, there is nothing to finish.
+		if s := node.Entries()[0]; s.Index != entries[0].Index || s.Term != entries[0].Term {
+			if err := store.Compact(node.FirstIndex()-1, term, vote, node.Entries()[1:]); err != nil {
+				return nil, fmt.Errorf("server: finish an interrupted compaction: %w", err)
+			}
 		}
 	}
 
@@ -966,7 +989,7 @@ func (s *Server) applyCommitted(pending map[uint64]pendingEntry) []func() {
 // may still be applied here. It cannot be once a new leader's entries replaced
 // it, or once this node has left the cluster and nobody tells it what commits.
 func (s *Server) canStillApply(index, term uint64) bool {
-	log := s.node.Entries() // log[0] stands for the last entry the snapshot covers
+	log := s.node.Entries() // log[0] stands for the last entry discarded
 	if index <= log[0].Index {
 		return true
 	}
@@ -998,7 +1021,7 @@ func (s *Server) installSnapshot(snap *raft.Snapshot) {
 }
 
 // maybeCompact takes a snapshot once enough entries have been applied past the
-// last one, and discards the prefix they replace.
+// last one, and discards the prefix they replace, except for the trailing entries.
 //
 // It snapshots at lastApplied rather than at the commit index. The two are
 // usually equal by the time this runs, but a snapshot claims to contain the
@@ -1023,7 +1046,7 @@ func (s *Server) maybeCompact() {
 	}
 	// After the snapshot is durable, and only then. Reversed, a crash between
 	// the two loses every entry the snapshot was meant to replace.
-	if err := s.store.Compact(s.node.SnapshotIndex(), s.node.Term(), s.node.VotedFor(), s.node.Entries()[1:]); err != nil {
+	if err := s.store.Compact(s.node.FirstIndex()-1, s.node.Term(), s.node.VotedFor(), s.node.Entries()[1:]); err != nil {
 		panic(fmt.Sprintf("server: durable log compaction failed, cannot safely continue: %v", err))
 	}
 }
