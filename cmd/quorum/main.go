@@ -157,6 +157,7 @@ func runServe(args []string) error {
 	heartbeatTick := fs.Int("heartbeat-tick", 2, "ticks between a leader's heartbeats")
 	tickInterval := fs.Duration("tick-interval", 100*time.Millisecond, "wall-clock duration of one logical tick")
 	snapshotThreshold := fs.Uint64("snapshot-threshold", 0, "take a snapshot and shorten the log every this many applied entries; 0 never does")
+	snapshotTrailing := fs.Int("snapshot-trailing", 0, "log entries to keep below each snapshot for followers that are a little behind; 0 keeps as many as -snapshot-threshold, -1 none")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -186,7 +187,7 @@ func runServe(args []string) error {
 	srv, err := server.New(server.Config{
 		ID: *id, Peers: config, Addrs: addrs, DataDir: *data,
 		ElectionTick: *electionTick, HeartbeatTick: *heartbeatTick, TickInterval: *tickInterval,
-		SnapshotThreshold: *snapshotThreshold,
+		SnapshotThreshold: *snapshotThreshold, SnapshotTrailing: *snapshotTrailing,
 	})
 	if err != nil {
 		return err

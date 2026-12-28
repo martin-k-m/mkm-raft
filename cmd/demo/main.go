@@ -90,8 +90,10 @@ func main() {
 }
 
 func run(ctx context.Context, n int, short bool) (err error) {
-	// The settings that differ between the two modes.
-	threshold, writesWhileDown, window := 1000, 1500, 3*time.Second
+	// The settings that differ between the two modes. The restarted node has to miss
+	// two thresholds of writes to need a snapshot: up to one since the last snapshot,
+	// and one of trailing entries.
+	threshold, writesWhileDown, window := 1000, 2000, 3*time.Second
 	if short {
 		threshold, writesWhileDown, window = 200, 400, 500*time.Millisecond
 	}

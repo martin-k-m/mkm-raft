@@ -109,6 +109,17 @@ func newSimDisk(rng *rand.Rand) *simDisk {
 	return &simDisk{rng: rng, live: map[string]*inode{}, durable: map[string]*inode{}, fuse: -1, aim: -1, failIn: -1, sector: 512}
 }
 
+// copied is another disk with the files as the running process sees them. Using it
+// changes neither this disk nor what the rng does next.
+func (d *simDisk) copied() *simDisk {
+	c := newSimDisk(rand.New(rand.NewSource(0)))
+	for name, n := range d.live {
+		f := &inode{data: slices.Clone(n.data), synced: slices.Clone(n.data)}
+		c.live[name], c.durable[name] = f, f
+	}
+	return c
+}
+
 func stepName(op, name string) string {
 	switch {
 	case strings.HasSuffix(name, ".snap.tmp"):

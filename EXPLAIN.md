@@ -8,7 +8,7 @@ simulator that checks it. Claude Code helped build the simulator and the fixes.
 A Raft node keeps every write in a log and replays the log when it restarts. The
 log never stops growing. **Compaction** fixes that: the node writes down its
 current key-value map (a **snapshot**), then deletes the log entries the map
-already includes. A follower that needs deleted entries is sent the snapshot
+already includes, except for the last few. A follower that needs deleted entries is sent the snapshot
 instead (**InstallSnapshot**).
 
 Both steps delete history. If either is wrong, a write that a client was told
@@ -20,7 +20,7 @@ Ten disk operations, in this order (`internal/storage/snapshot.go`):
 
 1. Create `node.log.snap.tmp`, write the snapshot, fsync it.
 2. Rename it over `node.log.snap`, then fsync the directory.
-3. Create `node.log.tmp`, write the entries after the snapshot, fsync it.
+3. Create `node.log.tmp`, write the entries it keeps, fsync it.
 4. Rename it over `node.log`, then fsync the directory.
 
 Power can fail between any two. A rename swaps a whole file or nothing, so each
@@ -60,6 +60,7 @@ After every event:
 
 - When a follower says "my log matches yours up to index N", it does.
 - A node that restarts still holds every entry it knew was committed.
+- The first entries a node appends after a start would still be there if it started again.
 - Every node that applies log index *i* applies the same entry there.
 - A node's map equals the map you get by applying entries 1 to its applied index.
 - At most one leader per term. At most one vote per node per term.

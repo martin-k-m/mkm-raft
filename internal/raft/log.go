@@ -2,14 +2,14 @@ package raft
 
 // raftLog is the in-memory replicated log. Entries are held contiguously behind
 // a sentinel at slice position 0, which carries the (Term, Index) of the last
-// entry the log no longer holds because a snapshot covers it. With no snapshot
-// the sentinel is {Term: 0, Index: 0} and a real entry's Index equals its slice
+// entry the log no longer holds. A snapshot covers that entry, and may cover more:
+// see Config.TrailingEntries. With nothing discarded the sentinel is {Term: 0, Index: 0} and a real entry's Index equals its slice
 // position; after compaction every lookup is offset by the sentinel's index.
 //
 // Every index-to-slot conversion goes through offset and at, so the compaction
 // seam is one line of arithmetic rather than a rule to remember.
 type raftLog struct {
-	entries   []Entry // entries[0] is the sentinel: the last entry the snapshot covers
+	entries   []Entry // entries[0] is the sentinel: the last entry discarded
 	committed uint64  // highest index known to be committed
 }
 
@@ -17,9 +17,9 @@ func newLog() *raftLog {
 	return &raftLog{entries: []Entry{{Term: 0, Index: 0}}}
 }
 
-// offset is the index of the last entry covered by the snapshot, and so the
-// index just below the first entry this log still holds. Zero when nothing has
-// been compacted.
+// offset is the index of the last entry discarded, and so the index just below
+// the first entry this log still holds. It is never above the snapshot's index.
+// Zero when nothing has been compacted.
 func (l *raftLog) offset() uint64 { return l.entries[0].Index }
 
 // at returns the entry at index i. The caller must have established that i is
@@ -29,22 +29,22 @@ func (l *raftLog) at(i uint64) Entry { return l.entries[i-l.offset()] }
 // has reports whether index i is still held as a real entry.
 func (l *raftLog) has(i uint64) bool { return i > l.offset() && i <= l.lastIndex() }
 
-// lastIndex is the index of the final entry, or the snapshot's index if the log
-// holds nothing beyond it.
+// lastIndex is the index of the final entry, or the sentinel's if the log holds
+// none.
 func (l *raftLog) lastIndex() uint64 {
 	return l.entries[len(l.entries)-1].Index
 }
 
-// lastTerm is the term of the final entry, or the snapshot's term if the log
-// holds nothing beyond it.
+// lastTerm is the term of the final entry, or the sentinel's if the log holds
+// none.
 func (l *raftLog) lastTerm() uint64 {
 	return l.entries[len(l.entries)-1].Term
 }
 
-// term returns the term of the entry at index i. The snapshot's own index
+// term returns the term of the entry at index i. The last discarded index
 // answers from the sentinel, which is why a compacted log can still satisfy the
-// AppendEntries consistency check at exactly that index. An index below the
-// snapshot or past the end has no term here and returns 0; callers that need to
+// AppendEntries consistency check at exactly that index. An index below that
+// or past the end has no term here and returns 0; callers that need to
 // tell "term 0" from "not available" ask has or matchTerm.
 func (l *raftLog) term(i uint64) uint64 {
 	if i == l.offset() {
@@ -98,10 +98,10 @@ func (l *raftLog) append(ents ...Entry) {
 // already committed. Entries further on may be left over from an old leader,
 // and counting them would commit entries this node does not hold.
 //
-// A prevIndex below the snapshot passes the consistency check without a term to
-// compare against. That is sound rather than a shortcut: a snapshot is built
-// only from committed entries, so every index it covers is already agreed
-// cluster-wide and there is nothing left to disagree about.
+// A prevIndex below the sentinel passes the consistency check without a term to
+// compare against. That is sound rather than a shortcut: only entries a snapshot
+// covers are discarded, and a snapshot is built only from committed entries, so
+// every index down there is already agreed cluster-wide.
 func (l *raftLog) maybeAppend(prevIndex, prevTerm uint64, ents []Entry) (lastNew uint64, ok bool) {
 	if prevIndex < l.offset() {
 		lastNew = max(l.committed, prevIndex+uint64(len(ents)))
@@ -182,7 +182,7 @@ const maxEntries = 16 << 10
 
 // slice returns the entries after index `from`, up to limit bytes of data but at
 // least one. Used by a leader to build the Entries of an AppendEntries.
-// A `from` below the snapshot returns nothing, because those entries are gone;
+// A `from` below the sentinel returns nothing, because those entries are gone;
 // the caller checks that first and sends a snapshot instead.
 func (l *raftLog) slice(from uint64, limit int) []Entry {
 	if from < l.offset() || from >= l.lastIndex() {
