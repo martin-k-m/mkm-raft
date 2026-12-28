@@ -54,6 +54,8 @@ type simNode struct {
 	upAt    int // tick to restart at, while down
 	checked uint64
 	kept    uint64 // highest index this node ever knew was committed
+	booted  uint64 // where its log ended when it last started
+	reread  bool   // checkReread has run since then
 }
 
 type simFlight struct {
@@ -283,6 +285,7 @@ func (w *sim) start(n *simNode) {
 	srv.send = w.send
 	srv.onApply = func(e raft.Entry) { w.applied(n, e) }
 	n.srv, n.pending, n.checked = srv, map[uint64]pendingEntry{}, 0
+	n.booted, n.reread = srv.node.LastIndex(), false
 	n.boots++
 	// It had fsynced that entry and everything before it, and nothing may ever
 	// remove a committed entry.
@@ -347,6 +350,7 @@ func (w *sim) run(n *simNode, installing bool, event func(*Server)) {
 	defer w.recoverCut(n, installing, false)
 	before := n.srv.node.SnapshotIndex()
 	event(n.srv)
+	w.checkReread(n)
 	installed := n.srv.node.SnapshotIndex()
 	if installing && installed > before {
 		w.stats.installs++
@@ -462,6 +466,29 @@ func (w *sim) applied(n *simNode, e raft.Entry) {
 		}
 	default:
 		w.fail("node %d applied index %d before anyone applied %d", n.id, i, len(w.canon)+1)
+	}
+}
+
+// checkReread looks at the first entries a node appends after a start: if it
+// stopped now, it has to find them again. It would not if they followed a log that
+// contradicts the snapshot, which the start should have thrown away. Waiting for
+// that crash to happen is not enough: the next compaction rewrites the log, so it
+// would have to come in the few entries before that.
+func (w *sim) checkReread(n *simNode) {
+	node := n.srv.node
+	if n.reread || node.LastIndex() <= n.booted {
+		return
+	}
+	n.reread = true
+	cfg := n.srv.cfg
+	cfg.fs = n.disk.copied()
+	again, err := New(cfg)
+	if err != nil {
+		w.fail("node %d could not start again after its first append: %v", n.id, err)
+		return
+	}
+	if got := again.node; got.LastIndex() != node.LastIndex() || got.Entries()[len(got.Entries())-1].Term != node.Entries()[len(node.Entries())-1].Term {
+		w.fail("node %d appended up to index %d, and would restart with a log that ends at %d", n.id, node.LastIndex(), got.LastIndex())
 	}
 }
 

@@ -133,10 +133,10 @@ func TestTrailingEntriesOnDisk(t *testing.T) {
 		{"a log that disagrees from its first entry on", entries(1, 5, 7), 6, 5},
 		{"a log that ends before the snapshot", entries(1, 1, 3), 6, 5},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		diskCase := func(t *testing.T, trailing int, first uint64) {
 			cfg := Config{
 				ID: 1, Peers: voters.Voters, Addrs: map[uint64]string{1: "", 2: "", 3: ""}, DataDir: t.TempDir(),
-				ElectionTick: 10, HeartbeatTick: 2, SnapshotThreshold: 100,
+				ElectionTick: 10, HeartbeatTick: 2, SnapshotThreshold: 100, SnapshotTrailing: trailing,
 			}
 			store, err := storage.Open(filepath.Join(cfg.DataDir, "node-1.log"))
 			if err != nil {
@@ -155,13 +155,15 @@ func TestTrailingEntriesOnDisk(t *testing.T) {
 					t.Fatal(err)
 				}
 				n := srv.node
-				if n.FirstIndex() != c.first || n.LastIndex() != c.last+start {
-					t.Errorf("start %d: log from %d to %d, want %d to %d", start, n.FirstIndex(), n.LastIndex(), c.first, c.last+start)
+				if n.FirstIndex() != first || n.LastIndex() != c.last+start {
+					t.Errorf("start %d: log from %d to %d, want %d to %d", start, n.FirstIndex(), n.LastIndex(), first, c.last+start)
 				}
 				srv.send = func(raft.Message) {}
 				srv.deliver(raft.Message{Type: raft.MsgApp, From: 2, To: 1, Term: 2, LogIndex: n.LastIndex(), LogTerm: 2, Entries: entries(2, n.LastIndex()+1, n.LastIndex()+1)})
 				srv.Stop()
 			}
-		})
+		}
+		t.Run(c.name, func(t *testing.T) { diskCase(t, 0, c.first) })
+		t.Run(c.name+", none kept", func(t *testing.T) { diskCase(t, -1, snap.Index+1) })
 	}
 }

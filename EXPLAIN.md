@@ -60,6 +60,7 @@ After every event:
 
 - When a follower says "my log matches yours up to index N", it does.
 - A node that restarts still holds every entry it knew was committed.
+- The first entries a node appends after a start would still be there if it started again.
 - Every node that applies log index *i* applies the same entry there.
 - A node's map equals the map you get by applying entries 1 to its applied index.
 - At most one leader per term. At most one vote per node per term.
