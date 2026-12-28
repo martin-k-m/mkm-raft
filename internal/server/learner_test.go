@@ -60,17 +60,15 @@ func growable(t *testing.T, n, spare, basePort int) (voting []*Server, extra []*
 // mechanism would be pointless.
 func TestLearnerReplicatesWithoutJoiningTheQuorum(t *testing.T) {
 	voting, extra := growable(t, 3, 1, 19700)
-	leader := awaitLeader(t, voting, 5*time.Second)
 	joiner := extra[0]
 
 	for i := 0; i < 20; i++ {
 		putThroughLeader(t, voting, fsm.EncodePut([]byte(fmt.Sprintf("k%d", i)), []byte("v")), 10*time.Second)
 	}
 
-	// Only the leader may add a learner, and the writes above may have outlived
-	// the term they started in.
-	leader = awaitLeader(t, voting, 5*time.Second)
-	if _, _, err := leader.AddLearner(joiner.cfg.ID); err != nil {
+	// Only the leader may add a learner.
+	leader, err := askLeader(voting, 5*time.Second, addLearner(joiner.cfg.ID))
+	if err != nil {
 		t.Fatalf("AddLearner: %v", err)
 	}
 
@@ -103,17 +101,22 @@ func TestLearnerReplicatesWithoutJoiningTheQuorum(t *testing.T) {
 // failure straight after the growth is still survivable.
 func TestGrowingTheClusterKeepsToleratingOneFailure(t *testing.T) {
 	voting, extra := growable(t, 3, 1, 19720)
-	leader := awaitLeader(t, voting, 5*time.Second)
 	joiner := extra[0]
 
 	for i := 0; i < 50; i++ {
 		putThroughLeader(t, voting, fsm.EncodePut([]byte(fmt.Sprintf("k%d", i)), []byte("v")), 10*time.Second)
 	}
 
-	// Only the leader may grow the cluster, and the writes above may have
-	// outlived the term they started in.
-	leader = awaitLeader(t, voting, 5*time.Second)
-	if err := leader.AddNode(joiner.cfg.ID, 4, 20*time.Second); err != nil {
+	// Only the leader may grow the cluster.
+	leader, err := askLeader(voting, 5*time.Second, func(s *Server) error {
+		err := s.AddNode(joiner.cfg.ID, 4, 20*time.Second)
+		if err != nil && !strings.HasPrefix(err.Error(), "server: add ") {
+			// Past the first step the learner is in, so the node did do something.
+			return fmt.Errorf("%v", err)
+		}
+		return err
+	})
+	if err != nil {
 		t.Fatalf("AddNode: %v", err)
 	}
 	awaitStatus(t, leader, 10*time.Second, func(s Status) bool {
@@ -132,27 +135,22 @@ func TestGrowingTheClusterKeepsToleratingOneFailure(t *testing.T) {
 
 	// Kill one node that is not the leader. A 4-voter cluster needs 3, and all
 	// four hold the log, so writes must continue.
+	current := awaitLeader(t, append([]*Server{joiner}, voting...), 5*time.Second)
 	var victim *Server
+	survivors := []*Server{joiner}
 	for _, s := range voting {
-		if s.cfg.ID != leader.cfg.ID {
+		if victim == nil && s != current {
 			victim = s
-			break
+		} else {
+			survivors = append(survivors, s)
 		}
 	}
 	victim.Stop()
 
 	done := make(chan error, 1)
 	go func() {
-		ok, _, err := leader.Propose(fsm.EncodePut([]byte("after-failure"), []byte("v")))
-		if err != nil {
-			done <- err
-			return
-		}
-		if !ok {
-			done <- fmt.Errorf("not applied")
-			return
-		}
-		done <- nil
+		_, err := askLeader(survivors, 10*time.Second, proposePut("after-failure", "v"))
+		done <- err
 	}()
 	select {
 	case err := <-done:
@@ -164,14 +162,20 @@ func TestGrowingTheClusterKeepsToleratingOneFailure(t *testing.T) {
 	}
 }
 
+func addLearner(id uint64) func(*Server) error {
+	return func(s *Server) error {
+		_, _, err := s.AddLearner(id)
+		return err
+	}
+}
+
 // A learner must not be able to disrupt the cluster by campaigning, and must
 // not be counted when the leader decides what has committed.
 func TestALearnerDoesNotDisturbAnElection(t *testing.T) {
 	voting, extra := growable(t, 3, 1, 19740)
-	leader := awaitLeader(t, voting, 5*time.Second)
 	joiner := extra[0]
 
-	if _, _, err := leader.AddLearner(joiner.cfg.ID); err != nil {
+	if _, err := askLeader(voting, 5*time.Second, addLearner(joiner.cfg.ID)); err != nil {
 		t.Fatalf("AddLearner: %v", err)
 	}
 	awaitStatus(t, joiner, 10*time.Second, func(s Status) bool {
@@ -215,16 +219,8 @@ func TestALearnerDoesNotDisturbAnElection(t *testing.T) {
 // earlier is therefore asserting that no election happened since.
 func TestAWriteOnALeaderThatIsOutvotedFailsWithLostLeadership(t *testing.T) {
 	servers := cluster(t, 3, 19760)
-	old := awaitLeader(t, servers, 5*time.Second)
+	old, rest, _ := isolateLeader(t, servers)
 	oldTerm := old.Status().Term
-
-	for _, s := range servers {
-		if s == old {
-			continue
-		}
-		s.Sender().Block(old.cfg.ID)
-		old.Sender().Block(s.cfg.ID)
-	}
 
 	type result struct {
 		ok  bool
@@ -237,12 +233,6 @@ func TestAWriteOnALeaderThatIsOutvotedFailsWithLostLeadership(t *testing.T) {
 	}()
 
 	// The two other voters elect a new leader at a higher term.
-	var rest []*Server
-	for _, s := range servers {
-		if s != old {
-			rest = append(rest, s)
-		}
-	}
 	awaitStatus(t, rest[0], 10*time.Second, func(s Status) bool { return s.Term > oldTerm },
 		"a higher term among the voters that were cut off from the old leader")
 	awaitLeader(t, rest, 5*time.Second)

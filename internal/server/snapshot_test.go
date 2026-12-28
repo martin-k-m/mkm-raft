@@ -137,11 +137,14 @@ func TestFollowerBehindTheCompactionPointCatchesUpBySnapshot(t *testing.T) {
 
 	// The remaining two are still a majority, so writes proceed and the leader
 	// compacts past where the follower stopped.
-	for i := 0; i < 200; i++ {
-		ok, _, err := leader.Propose(fsm.EncodePut([]byte(fmt.Sprintf("key%d", i)), []byte("v")))
-		if err != nil || !ok {
-			t.Fatalf("Propose %d while the follower was cut off: ok=%v err=%v", i, ok, err)
+	var connected []*Server
+	for _, s := range servers {
+		if s != follower {
+			connected = append(connected, s)
 		}
+	}
+	for i := 0; i < 200; i++ {
+		leader = writeThroughLeader(t, connected, fmt.Sprintf("key%d", i), "v")
 	}
 	lead := leader.Status()
 	if lead.SnapshotIndex == 0 {
@@ -244,24 +247,9 @@ func TestRestartFromSnapshotKeepsStateAndAShortLog(t *testing.T) {
 // bootstrap configuration would count the wrong set of voters toward a quorum.
 func TestMembershipSurvivesCompactionAcrossACluster(t *testing.T) {
 	servers, _, _ := compactingCluster(t, 3, 19830, 16)
-	leader := awaitLeader(t, servers, 5*time.Second)
-
 	// Remove a node that is not the leader. Removing the leader makes it step
 	// down once the change commits, and every later Propose here would then
 	// have nobody to go to.
-	var drop uint64
-	for _, s := range servers {
-		if s.cfg.ID != leader.cfg.ID {
-			drop = s.cfg.ID
-			break
-		}
-	}
-	keep := []uint64{}
-	for _, s := range servers {
-		if s.cfg.ID != drop {
-			keep = append(keep, s.cfg.ID)
-		}
-	}
 	// A leader may not begin a membership change until it has committed an entry
 	// in its own term, so a change proposed immediately after an election can
 	// legitimately be refused. Retry rather than treat that as a failure: the
@@ -276,22 +264,34 @@ func TestMembershipSurvivesCompactionAcrossACluster(t *testing.T) {
 	// did commit.
 	deadline := time.Now().Add(10 * time.Second)
 	var changeErr error
-	changed := false
-	for !changed && time.Now().Before(deadline) {
+	var leader *Server
+	var drop uint64
+	var keep []uint64
+	asked := false // whether a change may have been made, which fixes who is dropped
+	for leader == nil && time.Now().Before(deadline) {
 		for _, s := range servers {
-			if s.cfg.ID == drop || s.Status().Role != raft.Leader {
+			if s.cfg.ID == drop && asked || s.Status().Role != raft.Leader {
 				continue
 			}
-			if _, _, changeErr = s.ChangeMembership(keep); changeErr == nil {
-				changed = true
+			if !asked {
+				drop, keep = s.cfg.ID%3+1, nil
+				for _, other := range servers {
+					if other.cfg.ID != drop {
+						keep = append(keep, other.cfg.ID)
+					}
+				}
 			}
+			if _, _, changeErr = s.ChangeMembership(keep); changeErr == nil {
+				leader = s
+			}
+			asked = asked || !didNothing(changeErr)
 			break
 		}
-		if !changed {
+		if leader == nil {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	if !changed {
+	if leader == nil {
 		t.Fatalf("ChangeMembership never succeeded: last error %v", changeErr)
 	}
 	awaitStatus(t, leader, 10*time.Second, func(st Status) bool {

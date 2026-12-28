@@ -188,12 +188,15 @@ func catchUpOverASlowLink(t *testing.T, base int, threshold uint64) {
 	}
 	// A leader elected now does not know what the third node holds. It has to ask,
 	// and every write asks again before the first answer is back.
-	old := awaitLeader(t, two, 5*time.Second)
-	next := two[0]
-	if next == old {
-		next = two[1]
-	}
-	if _, err := old.TransferLeadership(next.cfg.ID); err != nil {
+	var next *Server
+	if _, err := askLeader(two, 5*time.Second, func(s *Server) error {
+		next = two[0]
+		if next == s {
+			next = two[1]
+		}
+		_, err := s.TransferLeadership(next.cfg.ID)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for end := time.Now().Add(5 * time.Second); next.Status().Role != raft.Leader && time.Now().Before(end); {

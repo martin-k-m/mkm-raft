@@ -9,23 +9,21 @@ import (
 	"github.com/martin-k-m/quorum/internal/raft"
 )
 
-// transferThroughLeader asks whichever node leads now to hand leadership to
-// target, and returns the leader it asked. A leader can change between
-// awaitLeader and the call, so a not-the-leader answer is retried rather than
-// fatal, the same lesson docs/BUGS.md §8 records for writes. A target that is
-// the current leader is skipped by the caller choosing another.
-func transferThroughLeader(t *testing.T, servers []*Server, target uint64, timeout time.Duration) *Server {
+// transferThroughLeader asks whichever node leads now to hand leadership to the
+// node after it, and returns the leader it asked and that target. A leader can
+// change between awaitLeader and the call, so a not-the-leader answer is retried
+// rather than fatal, the same lesson docs/BUGS.md §8 records for writes. The
+// target is chosen each time, or it could be the node that has just been elected.
+func transferThroughLeader(t *testing.T, servers []*Server, timeout time.Duration) (*Server, uint64) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var last error
 	for time.Now().Before(deadline) {
 		leader := awaitLeader(t, servers, timeout)
-		if leader.Status().ID == target {
-			t.Fatalf("test setup: node %d is already the leader", target)
-		}
+		target := leader.Status().ID%3 + 1
 		_, err := leader.TransferLeadership(target)
 		if err == nil {
-			return leader
+			return leader, target
 		}
 		if !errors.Is(err, raft.ErrNotLeader) && !errors.Is(err, raft.ErrTransferInProgress) {
 			t.Fatalf("TransferLeadership(%d): %v", target, err)
@@ -34,7 +32,7 @@ func transferThroughLeader(t *testing.T, servers []*Server, target uint64, timeo
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("no node accepted the transfer within %s: last error %v", timeout, last)
-	return nil
+	return nil, 0
 }
 
 // awaitLeaderID polls until the given node reports itself leader.
@@ -54,9 +52,7 @@ func TestTransferLeadershipMovesTheLeaderOverTheRealNetwork(t *testing.T) {
 	servers := cluster(t, 3, 19600)
 	putThroughLeader(t, servers, fsm.EncodePut([]byte("k"), []byte("before")), 5*time.Second)
 
-	leader := awaitLeader(t, servers, 5*time.Second)
-	target := leader.Status().ID%3 + 1
-	transferThroughLeader(t, servers, target, 5*time.Second)
+	_, target := transferThroughLeader(t, servers, 5*time.Second)
 
 	awaitLeaderID(t, servers[target-1], 5*time.Second)
 	if st := servers[target-1].Status(); st.Transferee != raft.None {
@@ -133,10 +129,8 @@ func TestTransferThenRemoveTheOldLeader(t *testing.T) {
 	servers := cluster(t, 3, 19620)
 	putThroughLeader(t, servers, fsm.EncodePut([]byte("k"), []byte("v")), 5*time.Second)
 
-	leader := awaitLeader(t, servers, 5*time.Second)
+	leader, target := transferThroughLeader(t, servers, 5*time.Second)
 	old := leader.Status().ID
-	target := old%3 + 1
-	transferThroughLeader(t, servers, target, 5*time.Second)
 	awaitLeaderID(t, servers[target-1], 5*time.Second)
 
 	var remaining []uint64
