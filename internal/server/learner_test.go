@@ -135,7 +135,7 @@ func TestGrowingTheClusterKeepsToleratingOneFailure(t *testing.T) {
 
 	// Kill one node that is not the leader. A 4-voter cluster needs 3, and all
 	// four hold the log, so writes must continue.
-	current := awaitLeader(t, voting, 5*time.Second)
+	current := awaitLeader(t, append([]*Server{joiner}, voting...), 5*time.Second)
 	var victim *Server
 	survivors := []*Server{joiner}
 	for _, s := range voting {
