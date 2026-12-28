@@ -39,6 +39,37 @@ func byID(servers []*Server) map[uint64]*Server {
 	return m
 }
 
+// isolateLeader cuts the leader off from the other nodes. The cut counts only if
+// that node led the same term, with nothing left to commit, on both sides of it;
+// otherwise the links are restored and it is made again.
+func isolateLeader(t *testing.T, servers []*Server) (leader *Server, rest []*Server, heal func()) {
+	t.Helper()
+	heal = func() {
+		for _, s := range servers {
+			s.Sender().UnblockAll()
+		}
+	}
+	for until := time.Now().Add(10 * time.Second); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+		leader = awaitLeader(t, servers, 5*time.Second)
+		before := leader.Status()
+		rest = nil
+		for _, s := range servers {
+			if s != leader {
+				rest = append(rest, s)
+				partition(byID(servers), []uint64{leader.cfg.ID}, []uint64{s.cfg.ID})
+			}
+		}
+		after := leader.Status()
+		if before.Role == raft.Leader && after.Role == raft.Leader && after.Term == before.Term &&
+			before.Committed == before.LastIndex && after.LastIndex == before.LastIndex {
+			return leader, rest, heal
+		}
+		heal()
+	}
+	t.Fatal("no leader held its term while being cut off")
+	return nil, nil, nil
+}
+
 // partition_minority_no_write (docs/DESIGN.md §6): once a 3-node cluster is
 // split 1-vs-2, the minority side — even if it holds the old leader — must
 // never advance its commit index, and the majority side must elect its own
@@ -48,34 +79,20 @@ func byID(servers []*Server) map[uint64]*Server {
 // protocol itself is correct; this proves the wire path doesn't break it.
 func TestPartitionMinorityCannotCommitOverRealNetwork(t *testing.T) {
 	servers := cluster(t, 3, 19200)
-	ids := byID(servers)
-	leader := awaitLeader(t, servers, 5*time.Second)
 
 	// Commit one value before the partition so there is a known-good
 	// baseline commit index to check the minority never advances past.
 	//
-	// Through whichever node leads rather than the handle above: the cluster
-	// has just elected, a first term can be short on a loaded runner, and the
-	// nightly of 2026-09-01 lost this write that way. The leader is then
-	// re-resolved, because which node is isolated below has to be the one
-	// leading now.
+	// Through whichever node leads: the cluster has just elected, a first term
+	// can be short on a loaded runner, and the nightly of 2026-09-01 lost this
+	// write that way. Which node is isolated is settled after it.
 	putThroughLeader(t, servers, fsm.EncodePut([]byte("before"), []byte("1")), 10*time.Second)
-	leader = awaitLeader(t, servers, 5*time.Second)
+	leader, majorityServers, heal := isolateLeader(t, servers)
+	t.Cleanup(heal)
 	baseline := leader.Status().Committed
 	if baseline == 0 {
 		t.Fatal("baseline commit index is 0; the setup itself is broken")
 	}
-
-	var majority, minority []uint64
-	for _, s := range servers {
-		if s == leader {
-			minority = append(minority, s.cfg.ID)
-		} else {
-			majority = append(majority, s.cfg.ID)
-		}
-	}
-	partition(ids, minority, majority)
-	t.Cleanup(func() { heal(ids, minority, majority) })
 
 	// The old leader doesn't know it's isolated yet, and Propose blocks until
 	// its entry commits — which this one, stranded on a minority, never
@@ -85,19 +102,7 @@ func TestPartitionMinorityCannotCommitOverRealNetwork(t *testing.T) {
 
 	// Meanwhile the majority side must notice the old leader is gone and
 	// elect a new one from among themselves.
-	var majorityServers []*Server
-	for _, s := range servers {
-		if s != leader {
-			majorityServers = append(majorityServers, s)
-		}
-	}
-	newLeader := awaitLeader(t, majorityServers, 5*time.Second)
-	if newLeader == nil {
-		return
-	}
-	if ok, _, err := newLeader.Propose(fsm.EncodePut([]byte("after"), []byte("3"))); err != nil || !ok {
-		t.Fatalf("majority-side Propose: ok=%v err=%v", ok, err)
-	}
+	writeThroughLeader(t, majorityServers, "after", "3")
 
 	// Give the isolated leader ample time to have committed the stranded
 	// write, if it were ever going to — it must not have.
@@ -113,37 +118,18 @@ func TestPartitionMinorityCannotCommitOverRealNetwork(t *testing.T) {
 // had appended for itself while isolated.
 func TestPartitionHealReconcilesOverRealNetwork(t *testing.T) {
 	servers := cluster(t, 3, 19210)
-	ids := byID(servers)
-	leader := awaitLeader(t, servers, 5*time.Second)
 
 	// The same reason as the test above: this write goes through whoever leads,
 	// and the node to isolate is resolved after it rather than before.
 	putThroughLeader(t, servers, fsm.EncodePut([]byte("before"), []byte("1")), 10*time.Second)
-	leader = awaitLeader(t, servers, 5*time.Second)
-
-	var majority []uint64
-	minority := []uint64{leader.cfg.ID}
-	var majorityServers []*Server
-	for _, s := range servers {
-		if s != leader {
-			majority = append(majority, s.cfg.ID)
-			majorityServers = append(majorityServers, s)
-		}
-	}
-	partition(ids, minority, majority)
+	leader, majorityServers, heal := isolateLeader(t, servers)
 
 	// The stale leader appends an entry it will never manage to commit; see
 	// the same-shaped call above for why this must not block on a result.
 	go leader.Propose(fsm.EncodePut([]byte("stranded"), []byte("2")))
 
-	newLeader := awaitLeader(t, majorityServers, 5*time.Second)
-	if newLeader == nil {
-		return
-	}
-	if ok, _, err := newLeader.Propose(fsm.EncodePut([]byte("after"), []byte("3"))); err != nil || !ok {
-		t.Fatalf("majority Propose(after): ok=%v err=%v", ok, err)
-	}
-	heal(ids, minority, majority)
+	newLeader := writeThroughLeader(t, majorityServers, "after", "3")
+	heal()
 
 	// Read the majority's commit index inside the loop rather than sampling it
 	// once above: Propose resolves a proposal one statement before the loop

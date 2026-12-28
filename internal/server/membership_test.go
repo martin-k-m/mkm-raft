@@ -118,13 +118,7 @@ func serversFor(servers []*Server, ids ...uint64) []*Server {
 func TestGrowAndShrinkAClusterOverRealNetwork(t *testing.T) {
 	all := []uint64{1, 2, 3, 4, 5}
 	servers := clusterWith(t, all, []uint64{1, 2, 3}, 19400)
-	leader := awaitLeader(t, serversFor(servers, 1, 2, 3), 5*time.Second)
-	if leader == nil {
-		return
-	}
-	if ok, _, err := leader.Propose(fsm.EncodePut([]byte("k"), []byte("v1"))); err != nil || !ok {
-		t.Fatalf("Propose before the change: ok=%v err=%v", ok, err)
-	}
+	writeThroughLeader(t, serversFor(servers, 1, 2, 3), "k", "v1")
 
 	changeMembership(t, servers, all, 10*time.Second)
 	awaitConfig(t, servers, raft.Configuration{Voters: all}, 10*time.Second)
@@ -132,23 +126,17 @@ func TestGrowAndShrinkAClusterOverRealNetwork(t *testing.T) {
 	// The nodes that just joined must have been caught up, not merely
 	// counted: the value written before they existed has to be readable
 	// through the enlarged cluster.
-	leader = awaitLeader(t, servers, 5*time.Second)
-	if ok, _, err := leader.Propose(fsm.EncodePut([]byte("k"), []byte("v2"))); err != nil || !ok {
-		t.Fatalf("Propose after growing: ok=%v err=%v", ok, err)
-	}
-	v, found, _, err := leader.Get([]byte("k"))
-	if err != nil || !found || string(v) != "v2" {
-		t.Fatalf("Get after growing = (%q, %v, %v), want (\"v2\", true, nil)", v, found, err)
+	writeThroughLeader(t, servers, "k", "v2")
+	v, found := getThroughLeader(t, servers, []byte("k"), 5*time.Second)
+	if !found || string(v) != "v2" {
+		t.Fatalf("Get after growing = (%q, %v), want (\"v2\", true)", v, found)
 	}
 
 	// Shrink back to three, dropping the two newest nodes.
 	changeMembership(t, servers, []uint64{1, 2, 3}, 10*time.Second)
 	awaitConfig(t, serversFor(servers, 1, 2, 3), raft.Configuration{Voters: []uint64{1, 2, 3}}, 10*time.Second)
 
-	leader = awaitLeader(t, serversFor(servers, 1, 2, 3), 5*time.Second)
-	if ok, _, err := leader.Propose(fsm.EncodePut([]byte("k"), []byte("v3"))); err != nil || !ok {
-		t.Fatalf("Propose after shrinking: ok=%v err=%v", ok, err)
-	}
+	writeThroughLeader(t, serversFor(servers, 1, 2, 3), "k", "v3")
 }
 
 // A node can be added while it is unreachable, as long as the rest of the
@@ -168,10 +156,7 @@ func TestAddingAnUnreachableNodeStillCommitsAndCatchesUpLater(t *testing.T) {
 	changeMembership(t, serversFor(servers, 1, 2, 3), all, 10*time.Second)
 	awaitConfig(t, serversFor(servers, 1, 2, 3), raft.Configuration{Voters: all}, 10*time.Second)
 
-	leader := awaitLeader(t, serversFor(servers, 1, 2, 3), 5*time.Second)
-	if ok, _, err := leader.Propose(fsm.EncodePut([]byte("while-away"), []byte("1"))); err != nil || !ok {
-		t.Fatalf("Propose with the new node unreachable: ok=%v err=%v", ok, err)
-	}
+	leader := writeThroughLeader(t, serversFor(servers, 1, 2, 3), "while-away", "1")
 
 	heal(ids, []uint64{4}, []uint64{1, 2, 3})
 	awaitConfig(t, servers, raft.Configuration{Voters: all}, 10*time.Second)
@@ -197,15 +182,10 @@ func TestAddingAnUnreachableNodeStillCommitsAndCatchesUpLater(t *testing.T) {
 func TestMembershipChangeConcurrentWithLeaderLoss(t *testing.T) {
 	all := []uint64{1, 2, 3, 4}
 	servers := clusterWith(t, all, []uint64{1, 2, 3}, 19420)
-	leader := awaitLeader(t, serversFor(servers, 1, 2, 3), 5*time.Second)
-	if leader == nil {
-		return
-	}
 	// Give the leader a committed entry of its own term, which is what
-	// ProposeConfChange requires before it will start a change at all.
-	if ok, _, err := leader.Propose(fsm.EncodePut([]byte("before"), []byte("1"))); err != nil || !ok {
-		t.Fatalf("Propose: ok=%v err=%v", ok, err)
-	}
+	// ProposeConfChange requires before it will start a change at all. The node
+	// that takes the write is the one to stop.
+	leader := writeThroughLeader(t, serversFor(servers, 1, 2, 3), "before", "1")
 
 	var survivors []*Server
 	for _, s := range servers {

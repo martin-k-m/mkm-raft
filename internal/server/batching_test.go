@@ -122,10 +122,23 @@ func TestBatchSizeOneBehavesLikeTheUnbatchedPath(t *testing.T) {
 
 // A batch arriving at a node that is not the leader must reject every request
 // in it, not just the one that opened the batch.
+//
+// The claim is about a follower of one leader, so a round during which either of
+// the two moved on is thrown away and run again.
 func TestNonLeaderRejectsTheWholeBatch(t *testing.T) {
 	servers := cluster(t, 3, 19980)
-	leader := awaitLeader(t, servers, 5*time.Second)
+	for round := 0; round < 10; round++ {
+		if rejectionRound(t, servers, awaitLeader(t, servers, 5*time.Second)) {
+			return
+		}
+	}
+	t.Fatal("the leader changed during every one of 10 rounds")
+}
 
+// rejectionRound reports whether leader led, and another node followed it,
+// throughout, and so whether the round checked anything.
+func rejectionRound(t *testing.T, servers []*Server, leader *Server) bool {
+	t.Helper()
 	var follower *Server
 	for _, s := range servers {
 		if s.cfg.ID != leader.cfg.ID {
@@ -133,6 +146,7 @@ func TestNonLeaderRejectsTheWholeBatch(t *testing.T) {
 			break
 		}
 	}
+	leaderBefore, followerBefore := leader.Status(), follower.Status()
 
 	const writers = 16
 	var wg sync.WaitGroup
@@ -150,6 +164,14 @@ func TestNonLeaderRejectsTheWholeBatch(t *testing.T) {
 	wg.Wait()
 	close(rejected)
 
+	leaderAfter, followerAfter := leader.Status(), follower.Status()
+	term := leaderBefore.Term
+	if leaderBefore.Role != raft.Leader || leaderAfter.Role != raft.Leader || followerBefore.Role == raft.Leader ||
+		followerBefore.Term != term || followerAfter.Term != term || leaderAfter.Term != term {
+		t.Logf("the leader changed (term %d to %d), trying again", term, followerAfter.Term)
+		return false
+	}
+
 	got := 0
 	for hint := range rejected {
 		got++
@@ -160,4 +182,5 @@ func TestNonLeaderRejectsTheWholeBatch(t *testing.T) {
 	if got != writers {
 		t.Fatalf("%d of %d proposals to a follower were rejected; the rest never resolved", got, writers)
 	}
+	return true
 }

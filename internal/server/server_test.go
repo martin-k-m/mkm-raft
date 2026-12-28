@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -97,6 +98,52 @@ func putThroughLeader(t *testing.T, servers []*Server, data []byte, timeout time
 	t.Fatalf("no node accepted the proposal within %s: last error %v", timeout, last)
 }
 
+// askLeader asks one node after another until one acts on the request, so that a
+// change of leader part way through a test does not fail it. It asks again only
+// after an answer that says the node did nothing. Anything else, a write in doubt
+// included, is returned: asking again could apply it twice or hide a fault.
+func askLeader(servers []*Server, timeout time.Duration, ask func(*Server) error) (*Server, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		var err error
+		for _, s := range servers {
+			if err = ask(s); !didNothing(err) {
+				return s, err
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil, err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func didNothing(err error) bool {
+	return errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeaderNotReady)
+}
+
+// proposePut is one put, for askLeader.
+func proposePut(key, value string) func(*Server) error {
+	return func(s *Server) error {
+		ok, _, err := s.Propose(fsm.EncodePut([]byte(key), []byte(value)))
+		if !ok && err == nil {
+			return raft.ErrNotLeader // turned away before anything was appended
+		}
+		return err
+	}
+}
+
+// writeThroughLeader applies one put exactly as asked and returns the node that
+// did. Unlike putThroughLeader it never sends a write in doubt again.
+func writeThroughLeader(t *testing.T, servers []*Server, key, value string) *Server {
+	t.Helper()
+	s, err := askLeader(servers, 5*time.Second, proposePut(key, value))
+	if err != nil {
+		t.Fatalf("put %s=%s: %v", key, value, err)
+	}
+	return s
+}
+
 // getThroughLeader reads one key from whichever node is the leader now.
 //
 // The read half of putThroughLeader, and needed for the same reason: `Get` is
@@ -128,14 +175,14 @@ func getThroughLeader(
 
 func TestThreeNodeClusterElectsALeader(t *testing.T) {
 	servers := cluster(t, 3, 19100)
-	leader := awaitLeader(t, servers, 5*time.Second)
-	if leader == nil {
-		return
-	}
+	// An election can start between finding a leader and counting them.
 	leaders := 0
-	for _, s := range servers {
-		if s.Status().Role == raft.Leader {
-			leaders++
+	for until := time.Now().Add(5 * time.Second); leaders == 0 && time.Now().Before(until); {
+		awaitLeader(t, servers, 5*time.Second)
+		for _, s := range servers {
+			if s.Status().Role == raft.Leader {
+				leaders++
+			}
 		}
 	}
 	if leaders != 1 {
@@ -145,20 +192,9 @@ func TestThreeNodeClusterElectsALeader(t *testing.T) {
 
 func TestPutThenGetAcrossTheCluster(t *testing.T) {
 	servers := cluster(t, 3, 19110)
-	leader := awaitLeader(t, servers, 5*time.Second)
+	writeThroughLeader(t, servers, "x", "1")
 
-	ok, _, err := leader.Propose(fsm.EncodePut([]byte("x"), []byte("1")))
-	if err != nil {
-		t.Fatalf("Propose: %v", err)
-	}
-	if !ok {
-		t.Fatal("Propose did not apply")
-	}
-
-	v, found, _, err := leader.Get([]byte("x"))
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
+	v, found := getThroughLeader(t, servers, []byte("x"), 5*time.Second)
 	if !found || string(v) != "1" {
 		t.Fatalf("Get on leader = (%q, %v) want (\"1\", true)", v, found)
 	}
@@ -238,15 +274,13 @@ func TestProposeOnAFollowerIsRejectedWithALeaderHint(t *testing.T) {
 
 func TestRestartRecoversAppliedState(t *testing.T) {
 	servers := cluster(t, 3, 19130)
-	leader := awaitLeader(t, servers, 5*time.Second)
+	// The node to restart is the one that took the write.
+	leader := writeThroughLeader(t, servers, "k", "v")
 	dataDir := leader.cfg.DataDir
 	id := leader.cfg.ID
 	addrs := leader.cfg.Addrs
 	peers := leader.cfg.Peers
 
-	if ok, _, err := leader.Propose(fsm.EncodePut([]byte("k"), []byte("v"))); err != nil || !ok {
-		t.Fatalf("Propose: ok=%v err=%v", ok, err)
-	}
 	leader.Stop()
 
 	restarted, err := New(Config{
